@@ -195,6 +195,13 @@ class Magazyn {
     this.wysylanie = false;
   }
   zapisz() { zapiszLS(this.ns + 'dane', this.dane); }
+  // Zdjęcia w kolejce zajmują miejsce. Gdy telefon go nie ma, kolejka zostaje zapisana bez nich: posiłek
+  // nie ginie, najwyżej szacunek idzie z samego opisu.
+  zapiszKolejke() {
+    try { localStorage.setItem(this.ns + 'kolejka', JSON.stringify(this.kolejka)); } catch (e) {
+      zapiszLS(this.ns + 'kolejka', this.kolejka.map(op => { const o = Object.assign({}, op); delete o.zdjecie; return o; }));
+    }
+  }
   async wczytaj() {
     if (this.demo) {
       if (!this.dane) { this.dane = daneDemo(); this.zapisz(); }
@@ -242,6 +249,7 @@ class Magazyn {
     if (!x) return;
     const czekal = x.zrodlo === 'czeka';
     Object.assign(x, { kcal: p.kcal, zrodlo: p.zrodlo, zalozenia: p.zalozenia });
+    if (p.opis) x.opis = p.opis;
     this.zapisz();
     if (czekal) poSzacunku(x);
   }
@@ -252,12 +260,13 @@ class Magazyn {
       // W demo nie ma modelu: przykładowa liczba po chwili, żeby dało się przejść całą ścieżkę.
       if (czekaNaSzacunek(op)) {
         const id = op.action === 'food_add' ? op.posilek.id : op.id;
-        setTimeout(() => this.przyjmijPosilek({ id, kcal: 500, zrodlo: 'ai', zalozenia: 'Tryb demo: liczba przykładowa, bez modelu AI.' }), 600);
+        const opis = op.bezOpisu ? 'Obiad ze zdjęcia (demo)' : '';
+        setTimeout(() => this.przyjmijPosilek({ id, kcal: 500, zrodlo: 'ai', zalozenia: 'Tryb demo: liczba przykładowa, bez modelu AI.', opis }), 600);
       }
       return;
     }
     this.kolejka.push(op);
-    zapiszLS(this.ns + 'kolejka', this.kolejka);
+    this.zapiszKolejke();
     this.wyslij();
   }
   async wyslij() {
@@ -270,7 +279,7 @@ class Magazyn {
         const j = await r.json();
         if (!j.ok) throw new Error(j.blad || 'Błąd serwera');
         this.kolejka.shift();
-        zapiszLS(this.ns + 'kolejka', this.kolejka);
+        this.zapiszKolejke();
         if (j.posilek) this.przyjmijPosilek(j.posilek);
       }
       this.status = 'ok';
@@ -297,6 +306,7 @@ const stan = {
   szkicTestu: {}, // wpisane, jeszcze niezapisane wartości testu
   szkicPosilku: {}, // to samo dla formularza posiłku
   edycjaPosilku: null, // id posiłku z otwartą poprawką w dzienniku
+  zdjeciePosilku: null, // { podglad, dane }: zmniejszone zdjęcie czekające na zapis posiłku, tylko w pamięci
   rozwinieteDni: new Set(), // poprzednie dni rozwinięte w dzienniku (początek dnia w ms); przeżywają odświeżenie
   ostatniKlik: null, // { typ, czas }: chroni przed przypadkowym podwójnym dotknięciem tego samego kafelka
   przekazanieEtapu: false // jeden render po zamknięciu etapu: zamknięty segment zwija się, nowy przejmuje miejsce
@@ -860,8 +870,12 @@ function ekranJedzenie() {
       <label class="pole"><span>Posiłek</span><input type="text" name="opis" autocomplete="off" enterkeyhint="done" maxlength="200" placeholder="np. schabowy, frytki" value="${esc(stan.szkicPosilku.opis || '')}" aria-describedby="blad-opis podpowiedz-posilku"><span class="pole-blad" id="blad-opis"></span></label>
       <label class="pole"><span>kcal</span><input type="text" inputmode="numeric" name="kcal" autocomplete="off" value="${esc(stan.szkicPosilku.kcal || '')}" aria-describedby="blad-kcal podpowiedz-posilku"><span class="pole-blad" id="blad-kcal"></span></label>
     </div>
-    <label class="pole-dzien"><span>Dzień</span><select name="dzien">${opcjeDnia()}</select></label>
-    <p class="drobny" id="podpowiedz-posilku">${bezSierot('Bez kcal policzy je model AI. Z gramami będzie dokładniej.')}</p>
+    <div class="wiersz-dzien">
+      <label class="pole-dzien"><span>Dzień</span><select name="dzien">${opcjeDnia()}</select></label>
+      ${stan.zdjeciePosilku ? '' : '<label class="przycisk-maly przycisk-zdjecie">Zdjęcie<input type="file" accept="image/*" name="zdjecie" class="tylko-czytnik"></label>'}
+    </div>
+    ${stan.zdjeciePosilku ? `<div class="zdjecie-dodane"><img src="${stan.zdjeciePosilku.podglad}" alt="Zdjęcie posiłku" class="miniatura"><span class="drobny">${bezSierot('Model oceni porcję ze zdjęcia. Opis jest wtedy nieobowiązkowy.')}</span><button type="button" class="przycisk-maly" data-usun-zdjecie>Usuń</button></div>` : ''}
+    <p class="drobny" id="podpowiedz-posilku">${bezSierot('Bez kcal policzy je model AI. Zdjęcie talerza albo gramy w opisie dadzą dokładniejszy wynik.')}</p>
     <button class="przycisk" type="submit">Zapisz posiłek</button>
   </form>
   ${ostatnieHtml()}
@@ -1198,13 +1212,13 @@ function akcjePosilku(p, pierwsza) {
   return akcje;
 }
 
-function dodajPosilek(posilek) {
-  magazyn.wykonaj({ action: 'food_add', posilek });
+function dodajPosilek(posilek, dodatki = {}) {
+  magazyn.wykonaj(Object.assign({ action: 'food_add', posilek }, dodatki));
   renderuj();
   const p = znajdzPosilek(posilek.id);
   pokazToast(maWartosc(p.kcal)
     ? { tytul: `${skrot(p.opis)} · ${kcalPosilku(p)}`, opis: razemDnia(p), akcje: akcjePosilku(p) }
-    : { tytul: `${skrot(p.opis)} · liczę kcal`, opis: magazyn.status === 'offline' ? 'Policzę po połączeniu z arkuszem.' : 'Model AI szacuje, to kilka sekund.', akcje: akcjePosilku(p) });
+    : { tytul: `${skrot(p.opis)} · liczę kcal`, opis: magazyn.status === 'offline' ? 'Policzę po połączeniu z arkuszem.' : dodatki.zdjecie ? 'Model AI ocenia zdjęcie, to kilka sekund.' : 'Model AI szacuje, to kilka sekund.', akcje: akcjePosilku(p) });
 }
 
 function zapiszPosilek(form) {
@@ -1214,7 +1228,8 @@ function zapiszPosilek(form) {
   oznaczPole(form, 'kcal', '');
   const bledy = [];
   let kcal = null;
-  if (!opis) bledy.push(['opis', 'Wpisz, co było na talerzu.']);
+  const zdjecie = stan.zdjeciePosilku;
+  if (!opis && !zdjecie) bledy.push(['opis', 'Wpisz, co było na talerzu, albo dodaj zdjęcie.']);
   if (surowe !== '') {
     const v = Number(surowe);
     if (isNaN(v)) bledy.push(['kcal', 'To nie jest liczba.']);
@@ -1230,7 +1245,33 @@ function zapiszPosilek(form) {
   const ts = dodajDni(new Date(), -dni);
   if (dni) stan.rozwinieteDni.add(poczatekDnia(ts).getTime());
   stan.szkicPosilku = {};
-  dodajPosilek({ id: nowyId(), ts: ts.toISOString(), opis: opis.slice(0, 200), kcal, zrodlo: kcal != null ? 'ja' : 'czeka', zalozenia: '', usuniety: false });
+  stan.zdjeciePosilku = null;
+  // Zdjęcie idzie tylko wtedy, gdy model ma liczyć kcal; wpisane kcal mają pierwszeństwo.
+  const zeZdjecia = zdjecie && kcal == null;
+  dodajPosilek({ id: nowyId(), ts: ts.toISOString(), opis: (opis || 'Zdjęcie posiłku').slice(0, 200), kcal, zrodlo: kcal != null ? 'ja' : 'czeka', zalozenia: '', usuniety: false },
+    zeZdjecia ? { zdjecie: zdjecie.dane, bezOpisu: !opis } : {});
+}
+
+// Zdjęcie z aparatu albo biblioteki, zmniejszone do 1024 px na dłuższym boku (ok. 0,1-0,2 MB w JPEG).
+async function wczytajZdjecie(plik) {
+  if (!plik) return;
+  try {
+    const url = URL.createObjectURL(plik);
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    const skala = Math.min(1, 1024 / Math.max(img.naturalWidth, img.naturalHeight));
+    const c = document.createElement('canvas');
+    c.width = Math.round(img.naturalWidth * skala);
+    c.height = Math.round(img.naturalHeight * skala);
+    c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+    URL.revokeObjectURL(url);
+    const podglad = c.toDataURL('image/jpeg', 0.8);
+    stan.zdjeciePosilku = { podglad, dane: podglad.slice(podglad.indexOf(',') + 1) };
+    renderuj();
+  } catch (e) {
+    pokazToast({ tytul: 'Nie udało się wczytać zdjęcia', opis: 'Spróbuj jeszcze raz albo wpisz sam opis.' });
+  }
 }
 
 function powtorzPosilek(id) {
@@ -1390,6 +1431,7 @@ document.addEventListener('click', e => {
   if (prz) { przywroc(prz.dataset.przywroc); return; }
   const ut = e.target.closest('[data-usun-test]');
   if (ut) { usunTest(ut.dataset.usunTest); return; }
+  if (e.target.closest('[data-usun-zdjecie]')) { stan.zdjeciePosilku = null; renderuj(); return; }
   const pow = e.target.closest('[data-powtorz]');
   if (pow) { powtorzPosilek(pow.dataset.powtorz); return; }
   const zm = e.target.closest('[data-zmien-posilek]');
@@ -1401,6 +1443,9 @@ document.addEventListener('click', e => {
     else if (e.target.closest('[data-usun-posilek]')) usunPosilek(id);
     else if (e.target.closest('[data-anuluj-edycje]')) { stan.edycjaPosilku = null; renderuj(); }
   }
+});
+document.addEventListener('change', e => {
+  if (e.target.matches('#formularz-posilku input[name="zdjecie"]')) wczytajZdjecie(e.target.files[0]);
 });
 // toggle nie wędruje w górę drzewa, stąd nasłuch w fazie przechwytywania.
 document.addEventListener('toggle', e => {

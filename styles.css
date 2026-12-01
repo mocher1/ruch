@@ -222,7 +222,13 @@ label.pole .ostatnio { color: var(--tekst); font-weight: 600; }
 .formularz-posilku { margin-top: 10px; }
 .pola-posilek { grid-template-columns: 1fr 88px; }
 .formularz-posilku .przycisk { margin-top: 10px; }
-.pole-dzien { display: flex; align-items: center; gap: 10px; margin: 4px 0 8px; font-size: 13px; color: var(--tekst-2); }
+.wiersz-dzien { display: flex; align-items: center; gap: 10px; margin: 4px 0 8px; }
+.pole-dzien { flex: 1; display: flex; align-items: center; gap: 10px; font-size: 13px; color: var(--tekst-2); }
+.przycisk-zdjecie { position: relative; display: inline-flex; align-items: center; justify-content: center; }
+.przycisk-zdjecie:focus-within { outline: 2px solid var(--wytrz); outline-offset: 2px; }
+.zdjecie-dodane { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+.zdjecie-dodane .drobny { flex: 1; }
+.miniatura { width: 56px; height: 56px; object-fit: cover; border-radius: 10px; flex: none; }
 .pole-dzien select {
   flex: 1; min-height: 44px; font: inherit; font-size: 16px; color: var(--tekst);
   background: var(--tlo); border: 1px solid var(--obrys); border-radius: 10px; padding: 8px 10px;
