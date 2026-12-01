@@ -13,14 +13,14 @@
 
 :root {
   --dol: env(safe-area-inset-bottom); /* jeden margines u dołu dla zakładek, komunikatu i panelu */
-  --tlo: #f2f0e6;          /* papier książeczki */
-  --karta: #fbfaf4;        /* jaśniejszy blankiet: pola, kafelki */
+  --tlo: #ebefe7;          /* papier książeczki: chłodny, zielonkawy jak druk zabezpieczający */
+  --karta: #f8faf5;        /* jaśniejszy blankiet: pola, kafelki */
   --tekst: #23262b;        /* tusz */
   --tekst-2: #575c55;
-  --linia: #d4cfbd;
-  --tor: #e4e0d0;
+  --linia: #cad1c4;
+  --tor: #dde3d6;
   --okladka: #2f5d47;
-  --na-okladce: #f2f0e6;
+  --na-okladce: #f3f5ef;
   --sila: #2f5d47;
   --wytrz: #a8691e;
   --akcent: #2f5d47;
@@ -32,29 +32,9 @@
   --slowa: 'Archivo', -apple-system, BlinkMacSystemFont, sans-serif;
   --kwoty: 'Cyfry', 'Archivo', -apple-system, BlinkMacSystemFont, sans-serif;
   --liczby: 'Cousine', ui-monospace, Menlo, monospace;
-  /* Obrys toru i pól: min. 3:1 do blankietu w obu motywach. */
+  /* Obrys toru i pól: min. 3:1 do blankietu. */
   --obrys: color-mix(in srgb, var(--tekst-2) 75%, var(--karta));
-  color-scheme: light;
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    --tlo: #161b18;
-    --karta: #1d2420;
-    --tekst: #ece8dc;
-    --tekst-2: #a7ada2;
-    --linia: #333c36;
-    --tor: #2a322d;
-    --okladka: #1f3b2e;
-    --na-okladce: #ece8dc;
-    --sila: #74b893;
-    --wytrz: #dba15a;
-    --akcent: #74b893;
-    --pieczatka: #ab9df0;
-    --ok: #74b893;
-    --blad: #ff8a80;
-    --cien-wysoki: 0 10px 28px rgba(0, 0, 0, .55);
-    color-scheme: dark;
-  }
+  color-scheme: light; /* zawsze jasna książeczka, także przy ciemnym trybie telefonu (wybór Rafała 02.12.2026) */
 }
 
 * { box-sizing: border-box; }
@@ -346,6 +326,7 @@ section.dzien + .dzien-zwiniety { margin-top: 14px; border-top: 1.5px solid var(
 }
 .dzien-zwiniety[open] > summary::after { transform: rotate(45deg); }
 .dzien-zwiniety[open] > .karta { margin-bottom: 8px; }
+.link-dopisz { display: block; min-height: 44px; font-size: 15px; color: var(--okladka); }
 
 /* Panel zestawu od dołu: kartka wysuwana z książeczki */
 .arkusz {

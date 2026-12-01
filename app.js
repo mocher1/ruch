@@ -844,7 +844,8 @@ function wierszPosilku(p, razem) {
 function dziennikHtml() {
   const dzis = poczatekDnia(new Date());
   const od = dodajDni(dzis, -6);
-  const grupy = new Map([[dzis.getTime(), []]]);
+  // Wszystkie dni okna, także bez wpisów: zapomniany cały dzień też musi dać się uzupełnić.
+  const grupy = new Map([0, 1, 2, 3, 4, 5, 6].map(n => [dodajDni(dzis, -n).getTime(), []]));
   aktywneJedzenie().filter(p => new Date(p.ts) >= od).sort((a, b) => new Date(b.ts) - new Date(a.ts)).forEach(p => {
     const d = poczatekDnia(new Date(p.ts)).getTime();
     if (!grupy.has(d)) grupy.set(d, []);
@@ -860,10 +861,12 @@ function dziennikHtml() {
     let n = 0;
     for (let i = lista.length - 1; i >= 0; i--) { if (maWartosc(lista[i].kcal)) n += Number(lista[i].kcal); razem[i] = maWartosc(lista[i].kcal) ? n : null; }
     const glowka = lista.length ? '<div class="glowka" aria-hidden="true"><span>Godz.</span><span>Posiłek</span><span>kcal</span><span>razem</span></div>' : '';
-    const karta = `<div class="karta">${glowka}${lista.length ? lista.map((p, i) => wierszPosilku(p, razem[i])).join('') : '<p class="drobny">Na razie pusto.</p>'}</div>`;
+    const karta = `<div class="karta">${glowka}${lista.length ? lista.map((p, i) => wierszPosilku(p, razem[i])).join('') : `<p class="drobny">${t === dzis.getTime() ? 'Na razie pusto.' : 'Brak wpisów z tego dnia.'}</p>`}</div>`;
     if (t === dzis.getTime()) { html += `<section class="dzien">${naglowek}${karta}</section>`; continue; }
     const otwarty = stan.rozwinieteDni.has(t) || lista.some(p => p.id === stan.edycjaPosilku);
-    html += `<details class="dzien dzien-zwiniety" data-dzien="${t}"${otwarty ? ' open' : ''}><summary>${naglowek}</summary>${karta}</details>`;
+    const dniWstecz = Math.round((dzis.getTime() - t) / 864e5);
+    const dopisz = `<button type="button" class="link link-dopisz" data-dopisz-dzien="${dniWstecz}">Dopisz posiłek do tego dnia</button>`;
+    html += `<details class="dzien dzien-zwiniety" data-dzien="${t}"${otwarty ? ' open' : ''}><summary>${naglowek}</summary>${karta.replace(/<\/div>$/, dopisz + '</div>')}</details>`;
   }
   return `<div id="dziennik">${html}</div>`;
 }
@@ -1249,6 +1252,14 @@ function zapiszPosilek(form) {
     zeZdjecia ? { zdjecie: zdjecie.dane, bezOpisu: !opis } : {});
 }
 
+// "Dopisz posiłek do tego dnia" w dzienniku: ustawia dzień w formularzu i przenosi do pola posiłku.
+function dopiszDoDnia(dniWstecz) {
+  stan.szkicPosilku.dzien = String(dniWstecz);
+  renderuj();
+  const pole = document.querySelector('#formularz-posilku [name="opis"]');
+  if (pole) { pole.scrollIntoView({ block: 'center' }); pole.focus({ preventScroll: true }); }
+}
+
 // Zdjęcie z aparatu albo biblioteki, zmniejszone do 1024 px na dłuższym boku (ok. 0,1-0,2 MB w JPEG).
 async function wczytajZdjecie(plik) {
   if (!plik) return;
@@ -1429,6 +1440,8 @@ document.addEventListener('click', e => {
   const ut = e.target.closest('[data-usun-test]');
   if (ut) { usunTest(ut.dataset.usunTest); return; }
   if (e.target.closest('[data-usun-zdjecie]')) { stan.zdjeciePosilku = null; renderuj(); return; }
+  const dop = e.target.closest('[data-dopisz-dzien]');
+  if (dop) { dopiszDoDnia(dop.dataset.dopiszDzien); return; }
   const pow = e.target.closest('[data-powtorz]');
   if (pow) { powtorzPosilek(pow.dataset.powtorz); return; }
   const zm = e.target.closest('[data-zmien-posilek]');
