@@ -4,17 +4,17 @@
 
 const DOMYSLNE = {
   masa_kg: 95,
-  pula_tydzien: 600,
+  cel_tydzien_kcal: 300, // kcal do paska na tydzień; tyle wysiłku co dawne 600 pkt (np. 3 spacery i zestaw domowy)
   etap_kcal: 3850,
   cel_kcal: 38500,
   kompensacja: 0.3,
-  mnoznik_po_pracy: 0.15,
   cel_kcal_dzien: 1820, // Mifflin-St Jeor dla 95 kg i 185 cm, siedząca praca, minus 500
   typy: {
-    mikro:    { nazwa: 'Mikro-ruch', opis: '5-10 min', minuty: 8, met: 3.8, punkty: 50, bonus: 0, sila: 0.5 },
-    spacer:   { nazwa: 'Spacer', opis: '30 min', minuty: 30, met: 3.5, punkty: 180, bonus: 0, sila: 0, dodatek: { minuty: 15, punkty: 90 } },
-    dom:      { nazwa: 'Dom: zestaw', opis: 'ok. 12 min', minuty: 12, met: 3.8, punkty: 200, bonus: 0, sila: 1 },
-    silownia: { nazwa: 'Siłownia', opis: 'z bonusem za dojazd', minuty: 45, met: 5.0, punkty: 250, bonus: 150, sila: 1 }
+    // sila: jaka część kcal wpisu idzie do indeksu Siła (reszta do Wytrzymałości).
+    mikro:    { nazwa: 'Mikro-ruch', opis: '5-10 min', minuty: 8, met: 3.8, sila: 0.5 },
+    spacer:   { nazwa: 'Spacer', opis: '30 min', minuty: 30, met: 3.5, sila: 0, dodatek: { minuty: 15 } },
+    dom:      { nazwa: 'Dom: zestaw', opis: 'ok. 12 min', minuty: 12, met: 3.8, sila: 1 },
+    silownia: { nazwa: 'Siłownia', opis: '45 min', minuty: 45, met: 5.0, sila: 1 }
   },
   sciezki: [
     { id: 'pompki', nazwa: 'Pompki', opis: 'max w jednej serii', jednostka: 'powt.', start: 7, progi: [10, 15, 20, 25, 30], max: 200 },
@@ -70,11 +70,11 @@ function zbudujKonfig(ustawienia, progi) {
   const k = JSON.parse(JSON.stringify(DOMYSLNE));
   const u = ustawienia || {};
   const liczba = v => maWartosc(v) ? Number(v) : null;
-  for (const pole of ['masa_kg', 'pula_tydzien', 'etap_kcal', 'cel_kcal', 'kompensacja', 'mnoznik_po_pracy', 'cel_kcal_dzien']) {
+  for (const pole of ['masa_kg', 'cel_tydzien_kcal', 'etap_kcal', 'cel_kcal', 'kompensacja', 'cel_kcal_dzien']) {
     if (liczba(u[pole]) != null) k[pole] = liczba(u[pole]);
   }
   for (const typ of KOLEJNOSC_TYPOW) {
-    for (const pole of ['minuty', 'met', 'punkty', 'bonus']) {
+    for (const pole of ['minuty', 'met']) {
       const v = liczba(u[typ + '_' + pole]);
       if (v != null) k.typy[typ][pole] = v;
     }
@@ -91,37 +91,28 @@ function zbudujKonfig(ustawienia, progi) {
 
 /* ---------- Liczenie wpisu ---------- */
 
-// Liczone w procentach całkowitych: 50 × 1.15 w ułamkach daje 57,4999 i zaokrągla się do 57 zamiast 58.
-const punktyZMnoznikiem = (pkt, mnoznik) => Math.round(pkt * Math.round(mnoznik * 100) / 100);
-
-function punktyWpisu(baza, bonus, poPracy, udzialSily, k) {
-  const mnoznik = poPracy ? 1 + k.mnoznik_po_pracy : 1;
-  const punkty = punktyZMnoznikiem(baza + bonus, mnoznik);
-  const sila = Math.round(punkty * udzialSily);
-  return { mnoznik, punkty, punkty_sila: sila, punkty_wytrzymalosc: punkty - sila };
-}
-
+// Jedna liczba w całej aplikacji: kcal do paska = spalone minus spoczynek (1 MET) minus kompensacja jedzeniem.
+// Od 01.12.2026 zamiast punktów; stare wpisy mają w arkuszu jeszcze kolumny punktów, aplikacja ich nie czyta.
 function policzWpis(typ, opcje, k) {
   const t = k.typy[typ];
   const plus = !!(opcje.plus && t.dodatek);
   const minuty = t.minuty + (plus ? t.dodatek.minuty : 0);
-  const baza = t.punkty + (plus ? t.dodatek.punkty : 0);
-  const bonus = t.bonus || 0;
   const godziny = minuty / 60;
-  return Object.assign({
+  return {
     id: nowyId(),
     ts: new Date().toISOString(),
     typ,
     minuty,
-    po_pracy: !!opcje.poPracy,
-    punkty_baza: baza,
-    bonus_logistyka: bonus
-  }, punktyWpisu(baza, bonus, !!opcje.poPracy, t.sila, k), {
     kcal_spalone: Math.round(t.met * k.masa_kg * godziny),
     kcal_do_paska: Math.round(Math.max(0, t.met - 1) * k.masa_kg * godziny * (1 - k.kompensacja)),
     cofniety: false
-  });
+  };
 }
+
+// Podział kcal wpisu na indeksy liczony przy odczycie, więc obejmuje też wpisy sprzed zmiany.
+const kcalSily = (w, k = K) => Math.round((Number(w.kcal_do_paska) || 0) * ((k.typy[w.typ] || { sila: 0 }).sila));
+const kcalWytrz = (w, k = K) => (Number(w.kcal_do_paska) || 0) - kcalSily(w, k);
+const sumaF = (arr, f) => arr.reduce((s, x) => s + f(x), 0);
 
 /* ---------- Dane demo ---------- */
 
@@ -140,7 +131,8 @@ function daneDemo() {
     else if (r < 0.40) typ = 'silownia';
     else if (r < 0.48) typ = 'mikro';
     if (!typ) continue;
-    const w = policzWpis(typ, { plus: typ === 'spacer' && los() < 0.4, poPracy: los() < 0.3 }, k);
+    const w = policzWpis(typ, { plus: typ === 'spacer' && los() < 0.4 }, k);
+    los(); // dawne losowanie "po pracy": zostaje, żeby ciąg danych demo się nie przesunął
     dzien.setHours(17 + Math.floor(los() * 4), Math.floor(los() * 60));
     w.ts = dzien.toISOString();
     wpisy.push(w);
@@ -346,12 +338,12 @@ function liczniki() {
     procentEtapu: Math.floor(100 * wEtapie / K.etap_kcal),
     zamknieteDzis: zamkniete - Math.min(Math.floor(pasekPrzedDzis / K.etap_kcal), etapow),
     ostatniTs: a.reduce((m, w) => (!m || new Date(w.ts) > new Date(m) ? w.ts : m), null),
-    poprzedniPkt: suma(poprzedni, 'punkty'),
-    tydzienPkt: suma(tydzien, 'punkty'),
-    tydzienSila: suma(tydzien, 'punkty_sila'),
-    tydzienWytrz: suma(tydzien, 'punkty_wytrzymalosc'),
-    sila: suma(a, 'punkty_sila'),
-    wytrz: suma(a, 'punkty_wytrzymalosc')
+    poprzedniKcal: suma(poprzedni, 'kcal_do_paska'),
+    tydzienKcal: suma(tydzien, 'kcal_do_paska'),
+    tydzienSila: sumaF(tydzien, kcalSily),
+    tydzienWytrz: sumaF(tydzien, kcalWytrz),
+    sila: sumaF(a, kcalSily),
+    wytrz: sumaF(a, kcalWytrz)
   };
 }
 
@@ -371,7 +363,7 @@ function wykresNarastajacy() {
     while (i < a.length && new Date(a[i].ts) < koniec) { narastajaco += Number(a[i].kcal_do_paska) || 0; i++; }
     punkty.push(narastajaco);
   }
-  const W = 340, H = 112, L = 40, R = 6, T = 10, B = 20;
+  const W = 340, H = 112, L = 54, R = 6, T = 10, B = 20; // L mieści "0,5 kg" w cyfrach o stałej szerokości
   const ymax = (Math.floor(narastajaco / K.etap_kcal) + 1) * K.etap_kcal;
   const x = d => L + (W - L - R) * (dni === 1 ? 1 : d / (dni - 1));
   const y = v => T + (H - T - B) * (1 - v / ymax);
@@ -403,16 +395,16 @@ function wykresTygodni() {
   const tygodnie = [3, 2, 1, 0].map(n => {
     const od = dodajDni(teraz, -7 * n), do_ = dodajDni(od, 7);
     const w = a.filter(x => { const t = new Date(x.ts); return t >= od && t < do_; });
-    return { od, sila: suma(w, 'punkty_sila'), wytrz: suma(w, 'punkty_wytrzymalosc'), biezacy: n === 0 };
+    return { od, sila: sumaF(w, kcalSily), wytrz: sumaF(w, kcalWytrz), biezacy: n === 0 };
   });
-  // Cztery puste kolumny pod linią puli wyglądają jak przerwana seria. Zamiast nich: co zostało.
+  // Cztery puste kolumny pod linią celu wyglądają jak przerwana seria. Zamiast nich: co zostało.
   if (tygodnie.every(t => !(t.sila + t.wytrz))) {
     return a.length
-      ? `<p class="pusty-wykres">Ostatnie 4 tygodnie bez wpisów. Od początku zebrane: <strong>${fmt(suma(a, 'punkty'))} pkt</strong>, nic z tego nie przepadło. Pierwszy wpis narysuje nowy słupek.</p>`
+      ? `<p class="pusty-wykres">Ostatnie 4 tygodnie bez wpisów. Od początku zebrane: <strong>${fmt(suma(a, 'kcal_do_paska'))} kcal</strong>, nic z tego nie przepadło. Pierwszy wpis narysuje nowy słupek.</p>`
       : '<p class="drobny pusty-wykres">Tu staną słupki z ostatnich 4 tygodni.</p>';
   }
-  const W = 340, H = 170, L = 4, R = 46, T = 18, B = 20; // prawy margines na etykietę puli
-  const ymax = Math.max(K.pula_tydzien, ...tygodnie.map(t => t.sila + t.wytrz)) * 1.12;
+  const W = 340, H = 170, L = 4, R = 46, T = 18, B = 20; // prawy margines na etykietę celu
+  const ymax = Math.max(K.cel_tydzien_kcal, ...tygodnie.map(t => t.sila + t.wytrz)) * 1.12;
   const y = v => T + (H - T - B) * (1 - v / ymax);
   const szer = (W - L - R) / 4;
   const slupek = szer * 0.56;
@@ -425,15 +417,15 @@ function wykresTygodni() {
     s += `<text x="${(x0 + slupek / 2).toFixed(1)}" y="${(y(0) - hS - hW - 5).toFixed(1)}" text-anchor="middle">${t.sila + t.wytrz ? fmt(t.sila + t.wytrz) : ''}</text>`;
     s += `<text x="${(x0 + slupek / 2).toFixed(1)}" y="${H - 4}" text-anchor="middle">${t.biezacy ? 'ten tydzień' : 'od ' + ddmm(t.od)}</text>`;
   });
-  const yp = y(K.pula_tydzien).toFixed(1);
+  const yp = y(K.cel_tydzien_kcal).toFixed(1);
   const opis = tygodnie.map(t => `${t.biezacy ? 'ten tydzień' : 'od ' + ddmm(t.od)}: ${fmt(t.sila + t.wytrz)}`).join(', ');
-  return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Punkty w ostatnich 4 tygodniach przy puli ${fmt(K.pula_tydzien)}: ${opis}">
+  return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Kcal w ostatnich 4 tygodniach przy celu ${fmt(K.cel_tydzien_kcal)}: ${opis}">
     <g aria-hidden="true">
       <line class="os" x1="${L}" x2="${W - R}" y1="${y(0)}" y2="${y(0)}"/>
       ${s}
       <line class="linia-puli" x1="${L}" x2="${W - R}" y1="${yp}" y2="${yp}"/>
-      <text x="${W - R + 4}" y="${Number(yp) - 2}">pula</text>
-      <text x="${W - R + 4}" y="${Number(yp) + 11}">${fmt(K.pula_tydzien)}</text>
+      <text x="${W - R + 4}" y="${Number(yp) - 2}">cel</text>
+      <text x="${W - R + 4}" y="${Number(yp) + 11}">${fmt(K.cel_tydzien_kcal)}</text>
     </g>
   </svg>
   <div class="legenda"><span><i class="kropka-sila"></i>Siła</span><span><i class="kropka-wytrz"></i>Wytrzymałość</span></div>`;
@@ -455,7 +447,7 @@ function kafelkiHtml() {
   return KOLEJNOSC_TYPOW.map(typ => {
     const t = K.typy[typ];
     const plus = typ === 'spacer' && stan.spacerPlus;
-    const pkt = t.punkty + (plus ? t.dodatek.punkty : 0) + (t.bonus || 0);
+    const kcal = policzWpis(typ, { plus }, K).kcal_do_paska;
     const opis = typ === 'spacer' ? (t.minuty + (plus ? t.dodatek.minuty : 0)) + ' min' : t.opis;
     const rodzaj = t.sila === 1 ? 'sila' : t.sila === 0 ? 'wytrz' : 'obie';
     const rodzajTxt = { sila: 'Siła', wytrz: 'Wytrzymałość', obie: 'Siła i wytrzymałość' }[rodzaj];
@@ -463,12 +455,19 @@ function kafelkiHtml() {
     if (typ === 'spacer') opcja = `<button type="button" class="kafelek-opcja" data-opcja="plus" aria-pressed="${stan.spacerPlus}">+15 min</button>`;
     if (typ === 'dom') opcja = `<button type="button" class="kafelek-opcja" data-opcja="zestaw" aria-haspopup="dialog" aria-label="Pokaż zestaw">Zestaw</button>`;
     return `<div class="kafelek kafelek-${rodzaj}">
-      <button type="button" class="kafelek-zapis" data-typ="${typ}" aria-label="Zapisz: ${esc(t.nazwa)}, ${esc(opis)}, ${fmt(pkt)} punktów, ${rodzajTxt}">
+      <button type="button" class="kafelek-zapis" data-typ="${typ}" aria-label="Zapisz: ${esc(t.nazwa)}, ${esc(opis)}, ${fmt(kcal)} kcal, ${rodzajTxt}">
         <span class="kafelek-nazwa">${esc(t.nazwa)}</span>
         <span class="kafelek-opis">${esc(opis)}</span>
-        <span class="kafelek-punkty">+${fmt(pkt)} <small>pkt</small></span>
+        <span class="kafelek-punkty">+${fmt(kcal)}<small> kcal</small></span>
       </button>${opcja}</div>`;
   }).join('');
+}
+
+// Okładka ekranu: zielony pasek z nazwą ekranu i dzisiejszą datą, jak okładka książeczki.
+function okladka(tytul) {
+  const d = new Date();
+  const data = d.toLocaleDateString('pl-PL', { weekday: 'short' }).replace('.', '') + ' ' + ddmm(d);
+  return `<header class="okladka"><h1>${tytul}</h1><span class="okladka-data">${data}</span></header>`;
 }
 
 const szerokosc = (v, max) => Math.max(0, Math.min(100, 100 * v / max)).toFixed(2) + '%';
@@ -489,12 +488,11 @@ function torEtapow(l) {
 
 // Zdanie pod paskiem tygodnia na dołki: pusty start, poniedziałkowe zero, powrót po przerwie.
 function notkaTygodnia(l) {
-  const m = K.typy.mikro;
-  const krok = `${m.nazwa}: +${fmt(m.punkty)} pkt`;
+  const krok = `${K.typy.mikro.nazwa}: +${fmt(policzWpis('mikro', {}, K).kcal_do_paska)} kcal`;
   if (!l.ostatniTs) return bezSierot(`Pierwszy wpis może być mały. ${krok}.`);
   const dniPrzerwy = Math.round((poczatekDnia(new Date()) - poczatekDnia(new Date(l.ostatniTs))) / 864e5);
   if (dniPrzerwy > 7) return bezSierot(`Ostatni ruch ${dniPrzerwy} dni temu. Nic nie przepadło: ${fmt(l.pasek)} kcal zostaje. Wystarczy ${krok}.`);
-  return l.tydzienPkt === 0 ? bezSierot(`Na start wystarczy ${krok}.`) : '';
+  return l.tydzienKcal === 0 ? bezSierot(`Na start wystarczy ${krok}.`) : '';
 }
 
 // Prawa strona nagłówka tygodnia. Wynik poprzedniego tygodnia tylko w poniedziałek, wtorek albo przy zerze,
@@ -502,14 +500,14 @@ function notkaTygodnia(l) {
 // bo każdy dodatkowy wiersz spycha kafelki pod pasek zakładek.
 function etykietaTygodnia(l) {
   const poczatekTyg = (new Date().getDay() + 6) % 7 < 2; // poniedziałek albo wtorek
-  if (l.poprzedniPkt > 0 && (poczatekTyg || l.tydzienPkt === 0)) return `poprzedni: ${fmt(l.poprzedniPkt)} pkt${l.poprzedniPkt >= K.pula_tydzien ? ', pula zrobiona' : ''}`;
-  const ponad = l.tydzienPkt - K.pula_tydzien;
-  return ponad > 0 ? '+' + fmt(ponad) + ' ponad pulę' : 'pula ' + fmt(K.pula_tydzien) + ' pkt';
+  if (l.poprzedniKcal > 0 && (poczatekTyg || l.tydzienKcal === 0)) return `poprzedni: ${fmt(l.poprzedniKcal)} kcal${l.poprzedniKcal >= K.cel_tydzien_kcal ? ', <span class="pieczatka pieczatka-mala">cel zrobiony</span>' : ''}`;
+  const ponad = l.tydzienKcal - K.cel_tydzien_kcal;
+  return ponad > 0 ? '+' + fmt(ponad) + ' ponad cel' : 'cel ' + fmt(K.cel_tydzien_kcal) + ' kcal';
 }
 
 function ekranStart() {
   const l = liczniki();
-  const naPule = Math.max(K.pula_tydzien, l.tydzienPkt);
+  const naCel = Math.max(K.cel_tydzien_kcal, l.tydzienKcal);
   const kg = l.pasek / KCAL_NA_KG;
   const koniec = l.zamkniete >= l.etapow;
   const notka = notkaTygodnia(l);
@@ -517,7 +515,7 @@ function ekranStart() {
   // żeby karta nie urosła i kafelki zostały nad paskiem zakładek.
   const dzisEtap = l.zamknieteDzis > 0 && !koniec;
   return `<div class="status" id="status"></div>
-  <h1 class="tylko-czytnik">Start</h1>
+  ${okladka('Ruch')}
   <section class="karta karta-cel" id="karta-cel" aria-labelledby="naglowek-cel">
     <div class="pasek-naglowek">
       <h2 class="naglowek-karty" id="naglowek-cel">${koniec ? 'Cel 5 kg osiągnięty' : `Etap ${l.etapNr} z ${l.etapow}`}</h2>
@@ -534,16 +532,17 @@ function ekranStart() {
       <h2 class="naglowek-karty" id="naglowek-tydzien">Ten tydzień</h2>
       <span class="drobny" id="etykieta-tygodnia">${etykietaTygodnia(l)}</span>
     </div>
-    <p class="wiersz-liczby"><span class="liczba-duza" data-licz="tydzien" data-wartosc="${l.tydzienPkt}">${fmt(l.tydzienPkt)}</span> <span class="drobny">/ ${fmt(K.pula_tydzien)} pkt</span></p>
-    <div class="tor" role="progressbar" aria-label="Pula tygodnia" aria-valuemin="0" aria-valuemax="${K.pula_tydzien}" aria-valuenow="${l.tydzienPkt}">
-      <span class="seg-sila" data-anim="tydz-sila" style="width:${szerokosc(l.tydzienSila, naPule)}"></span><span class="seg-wytrz" data-anim="tydz-wytrz" style="width:${szerokosc(l.tydzienWytrz, naPule)}"></span>
+    ${l.tydzienKcal >= K.cel_tydzien_kcal ? '<span class="pieczatka" id="pieczatka-tygodnia">Cel tygodnia zrobiony</span>' : ''}
+    <p class="wiersz-liczby"><span class="liczba-duza" data-licz="tydzien" data-wartosc="${l.tydzienKcal}">${fmt(l.tydzienKcal)}</span> <span class="drobny">/ ${fmt(K.cel_tydzien_kcal)} kcal</span></p>
+    <div class="tor" role="progressbar" aria-label="Cel tygodnia" aria-valuemin="0" aria-valuemax="${K.cel_tydzien_kcal}" aria-valuenow="${l.tydzienKcal}">
+      <span class="seg-sila" data-anim="tydz-sila" style="width:${szerokosc(l.tydzienSila, naCel)}"></span><span class="seg-wytrz" data-anim="tydz-wytrz" style="width:${szerokosc(l.tydzienWytrz, naCel)}"></span>
     </div>
-    ${l.tydzienPkt ? `<div class="legenda"><span><i class="kropka-sila"></i>Siła ${fmt(l.tydzienSila)}</span><span><i class="kropka-wytrz"></i>Wytrzymałość ${fmt(l.tydzienWytrz)}</span></div>` : ''}
+    ${l.tydzienKcal ? `<div class="legenda"><span><i class="kropka-sila"></i>Siła ${fmt(l.tydzienSila)}</span><span><i class="kropka-wytrz"></i>Wytrzymałość ${fmt(l.tydzienWytrz)}</span></div>` : ''}
     ${notka ? `<p class="notka" id="notka-tygodnia">${notka}</p>` : ''}
   </section>
   <h2 class="tylko-czytnik">Zapisz ruch</h2>
   <div class="kafelki">${kafelkiHtml()}</div>
-  <h2 class="sekcja">Ostatnie 4 tygodnie (punkty)</h2>
+  <h2 class="sekcja">Ostatnie 4 tygodnie (kcal)</h2>
   <div class="karta wykres" id="wykres-tygodni">${wykresTygodni()}</div>`;
 }
 
@@ -572,14 +571,14 @@ function ekranDrzewko() {
       <p class="drobny">${stanTxt}</p>
     </section>`;
   }).join('');
-  return `<h1>Drzewko</h1>
+  return `${okladka('Drzewko')}
   <section class="karta" aria-label="Indeksy">
     <div class="indeksy">
       <div><div class="indeks-nazwa">Siła</div><div class="liczba-duza kolor-sila">${fmt(l.sila)}</div></div>
       <div><div class="indeks-nazwa">Wytrzymałość</div><div class="liczba-duza kolor-wytrz">${fmt(l.wytrz)}</div></div>
     </div>
     <div class="tor" aria-hidden="true"><span class="seg-sila" style="width:${szerokosc(l.sila, razem)}"></span><span class="seg-wytrz" style="width:${szerokosc(l.wytrz, razem)}"></span></div>
-    <p class="drobny">Punkty zebrane od początku. Siłę budują zestaw domowy i siłownia, wytrzymałość spacery.</p>
+    <p class="drobny">Kcal zebrane od początku. Siłę budują zestaw domowy i siłownia, wytrzymałość spacery.</p>
   </section>
   <h2 class="sekcja">Progi (wyniki z testu miesięcznego)</h2>
   ${karty}`;
@@ -636,7 +635,7 @@ function ekranTest() {
     // Szkic ze stanu: przejście na inną zakładkę i powrót nie kasuje wpisanych wartości.
     return `<label class="pole"><span>${p.etykieta}${podpowiedz}</span><input type="text" inputmode="decimal" autocomplete="off" name="${p.id}" value="${esc(stan.szkicTestu[p.id] || '')}" aria-describedby="blad-${p.id}"><span class="pole-blad" id="blad-${p.id}"></span></label>`;
   };
-  return `<h1>Test miesięczny</h1>
+  return `${okladka('Test miesięczny')}
   <p class="drobny podtytul">${kiedy}</p>
   <form id="formularz-testu" class="karta" novalidate>
     <div class="pola">${POLA_TESTU.filter(p => !p.silownia).map(pole).join('')}</div>
@@ -660,24 +659,37 @@ function nazwaDnia(t) {
 
 function ekranHistoria() {
   const wpisy = magazyn.dane.wpisy.slice().sort((a, b) => new Date(b.ts) - new Date(a.ts)).slice(0, 120);
-  if (!wpisy.length) return '<h1>Historia</h1><p class="drobny">Na razie pusto. Pierwszy wpis zrobisz kafelkiem na ekranie Start.</p>';
+  if (!wpisy.length) return `${okladka('Historia')}<p class="drobny">Na razie pusto. Pierwszy wpis zrobisz kafelkiem na ekranie Start.</p>`;
+  // Saldo po każdym wpisie: suma kcal do paska od początku, jak w książeczce. Cofnięte nie zmieniają salda.
+  const saldo = new Map(), etapy = new Map();
+  let narastajaco = 0;
+  for (const w of aktywne().slice().sort((a, b) => new Date(a.ts) - new Date(b.ts))) {
+    const przed = Math.floor(narastajaco / K.etap_kcal);
+    narastajaco += Number(w.kcal_do_paska) || 0;
+    saldo.set(w.id, narastajaco);
+    const po = Math.min(Math.floor(narastajaco / K.etap_kcal), Math.round(K.cel_kcal / K.etap_kcal));
+    if (po > przed) etapy.set(w.id, po);
+  }
   const grupy = new Map();
   for (const w of wpisy) {
     const d = poczatekDnia(new Date(w.ts)).getTime();
     if (!grupy.has(d)) grupy.set(d, []);
     grupy.get(d).push(w);
   }
-  let html = '<h1>Historia</h1>';
+  let html = `${okladka('Historia')}<p class="drobny podtytul">${bezSierot('Saldo to wszystkie kcal do paska od początku. Nic z niego nie znika.')}</p>
+  <div class="glowka glowka-historia" aria-hidden="true"><span>Godz.</span><span>Ruch</span><span>kcal</span><span>saldo</span></div>`;
   for (const [t, lista] of grupy) {
     html += `<section class="dzien"><h2 class="sekcja">${nazwaDnia(t)}</h2><div class="karta">`;
     for (const w of lista) {
       const czas = new Date(w.ts).toLocaleTimeString('pl-PL', { hour: '2-digit', minute: '2-digit' });
       html += `<div class="wpis ${w.cofniety ? 'cofniety' : ''}">
-        <div class="wpis-opis"><strong>${esc(NAZWA_TYPU(w.typ))}</strong> ${w.minuty} min${w.po_pracy ? ', po pracy' : ''}<br>
-        <span class="drobny">${czas} · +${fmt(w.punkty)} pkt · ${fmt(w.kcal_do_paska)} kcal do celu${w.cofniety ? ' · cofnięty' : ''}</span></div>
-        ${w.cofniety
-          ? `<button type="button" class="przycisk-maly" data-przywroc="${esc(w.id)}">Przywróć</button>`
-          : `<button type="button" class="przycisk-maly" data-cofnij="${esc(w.id)}">Cofnij</button>`}
+        <span class="wpis-czas">${czas}</span>
+        <div class="wpis-opis"><strong>${esc(NAZWA_TYPU(w.typ))}</strong>${etapy.has(w.id) && !w.cofniety ? ` <span class="pieczatka pieczatka-mala">etap ${etapy.get(w.id)}</span>` : ''}
+          <span class="drobny">${w.minuty} min${w.cofniety ? ' · cofnięty' : ''} · ${w.cofniety
+            ? `<button type="button" class="link link-wiersz" data-przywroc="${esc(w.id)}">Przywróć</button>`
+            : `<button type="button" class="link link-wiersz" data-cofnij="${esc(w.id)}">Cofnij</button>`}</span></div>
+        <span class="wpis-kwota">+${fmt(w.kcal_do_paska)}</span>
+        <span class="wpis-saldo" aria-label="saldo">${w.cofniety ? '' : fmt(saldo.get(w.id))}</span>
       </div>`;
     }
     html += '</div></section>';
@@ -799,7 +811,7 @@ function kcalPosilku(p) {
   return (p.zrodlo === 'ai' ? 'ok. ' : '') + fmt(p.kcal) + ' kcal';
 }
 
-function wierszPosilku(p) {
+function wierszPosilku(p, razem) {
   if (stan.edycjaPosilku === p.id) {
     return `<form class="wpis popraw" data-popraw-posilek="${esc(p.id)}" novalidate>
       <div class="wpis-opis"><strong>${bezSierot(esc(p.opis))}</strong><br><span class="drobny">${czasWpisu(p.ts)} · ${kcalPosilku(p)}</span></div>
@@ -816,10 +828,14 @@ function wierszPosilku(p) {
       </div>
     </form>`;
   }
-  const dopisek = p.zalozenia && (p.zrodlo === 'ai' || p.zrodlo === 'blad') ? `<br><span class="drobny zalozenia">${esc(p.zalozenia)}</span>` : '';
-  return `<div class="wpis">
-    <div class="wpis-opis"><strong>${bezSierot(esc(p.opis))}</strong><br><span class="drobny">${czasWpisu(p.ts)} · ${kcalPosilku(p)}</span>${dopisek}</div>
-    <button type="button" class="przycisk-maly" data-zmien-posilek="${esc(p.id)}" aria-label="Zmień: ${esc(p.opis)}">Zmień</button>
+  const dopisek = p.zalozenia && (p.zrodlo === 'ai' || p.zrodlo === 'blad') ? `<span class="drobny zalozenia">${bezSierot(esc(p.zalozenia))}</span>` : '';
+  // Kolumny jak w książeczce: kcal posiłku, potem "razem", czyli suma dnia narastająco do tego posiłku.
+  const kwota = maWartosc(p.kcal) ? `${p.zrodlo === 'ai' ? '<small>ok.</small> ' : ''}${fmt(p.kcal)}` : `<small>${kcalPosilku(p)}</small>`;
+  return `<div class="wpis wpis-posilek">
+    <span class="wpis-czas">${czasWpisu(p.ts)}</span>
+    <div class="wpis-opis"><strong>${bezSierot(esc(p.opis))}</strong>${dopisek}<button type="button" class="link link-wiersz" data-zmien-posilek="${esc(p.id)}" aria-label="Zmień: ${esc(p.opis)}">Zmień</button></div>
+    <span class="wpis-kwota">${kwota}</span>
+    <span class="wpis-saldo" aria-label="razem">${razem ? fmt(razem) : ''}</span>
   </div>`;
 }
 
@@ -839,7 +855,12 @@ function dziennikHtml() {
   for (const [t, lista] of grupy) {
     const suma = sumy.get(t) || 0;
     const naglowek = `<h2 class="sekcja">${nazwaDnia(t)}${suma ? ` · ${fmt(suma)}&nbsp;kcal` : ''}</h2>`;
-    const karta = `<div class="karta">${lista.length ? lista.map(wierszPosilku).join('') : '<p class="drobny">Na razie pusto.</p>'}</div>`;
+    // Lista idzie od najnowszego, a suma narastająca liczy się od najstarszego posiłku dnia.
+    const razem = [];
+    let n = 0;
+    for (let i = lista.length - 1; i >= 0; i--) { if (maWartosc(lista[i].kcal)) n += Number(lista[i].kcal); razem[i] = maWartosc(lista[i].kcal) ? n : null; }
+    const glowka = lista.length ? '<div class="glowka" aria-hidden="true"><span>Godz.</span><span>Posiłek</span><span>kcal</span><span>razem</span></div>' : '';
+    const karta = `<div class="karta">${glowka}${lista.length ? lista.map((p, i) => wierszPosilku(p, razem[i])).join('') : '<p class="drobny">Na razie pusto.</p>'}</div>`;
     if (t === dzis.getTime()) { html += `<section class="dzien">${naglowek}${karta}</section>`; continue; }
     const otwarty = stan.rozwinieteDni.has(t) || lista.some(p => p.id === stan.edycjaPosilku);
     html += `<details class="dzien dzien-zwiniety" data-dzien="${t}"${otwarty ? ' open' : ''}><summary>${naglowek}</summary>${karta}</details>`;
@@ -863,7 +884,7 @@ function dzienKrotko(t) {
 function ekranJedzenie() {
   // type="text" przy kcal z tego samego powodu co w teście: polska klawiatura iPhone'a.
   return `<div class="status" id="status"></div>
-  <h1>Jedzenie</h1>
+  ${okladka('Jedzenie')}
   ${kartaSredniejHtml()}
   <form id="formularz-posilku" class="karta formularz-posilku" novalidate>
     <div class="pola pola-posilek">
@@ -1007,27 +1028,25 @@ toast.el.addEventListener('focusout', e => { if (!toast.el.contains(e.relatedTar
 
 function opisZmiany(przed, po, wpis) {
   const nazwa = NAZWA_TYPU(wpis.typ);
-  const zysk = `${nazwa}: +${fmt(wpis.punkty)} pkt, +${fmt(wpis.kcal_do_paska)} kcal do celu`;
+  const zysk = `${nazwa}: +${fmt(wpis.kcal_do_paska)} kcal`;
   const etap = po.zamkniete > przed.zamkniete;
-  const pula = przed.tydzienPkt < K.pula_tydzien && po.tydzienPkt >= K.pula_tydzien;
-  if (etap && pula) {
-    return { tytul: `Etap ${po.zamkniete} zamknięty, pula tygodnia zrobiona`, opis: `Ekwiwalent ${fmtW(po.zamkniete * 0.5)} kg za tobą · tydzień: ${fmt(po.tydzienPkt)} / ${fmt(K.pula_tydzien)} pkt`, swieto: ['karta-cel', 'karta-tydzien'], etap };
+  const cel = przed.tydzienKcal < K.cel_tydzien_kcal && po.tydzienKcal >= K.cel_tydzien_kcal;
+  if (etap && cel) {
+    return { tytul: `Etap ${po.zamkniete} zamknięty, cel tygodnia zrobiony`, opis: `Ekwiwalent ${fmtW(po.zamkniete * 0.5)} kg za tobą · tydzień: ${fmt(po.tydzienKcal)} / ${fmt(K.cel_tydzien_kcal)} kcal`, swieto: ['karta-cel', 'karta-tydzien'], etap };
   }
   if (etap) {
     return { tytul: `Etap ${po.zamkniete} zamknięty`, opis: `Ekwiwalent ${fmtW(po.zamkniete * 0.5)} kg za tobą. ${zysk}`, swieto: 'karta-cel', etap };
   }
-  if (pula) {
-    return { tytul: 'Pula tygodnia zrobiona', opis: `${fmt(po.tydzienPkt)} / ${fmt(K.pula_tydzien)} pkt. ${zysk}`, swieto: 'karta-tydzien' };
+  if (cel) {
+    return { tytul: 'Cel tygodnia zrobiony', opis: `${fmt(po.tydzienKcal)} / ${fmt(K.cel_tydzien_kcal)} kcal. ${zysk}`, swieto: 'karta-tydzien' };
   }
-  return { tytul: `${nazwa} · +${fmt(wpis.punkty)} pkt`, opis: `+${fmt(wpis.kcal_do_paska)} kcal do celu · etap ${po.etapNr}: ${po.procentEtapu}%`, swieto: null };
+  return { tytul: `${nazwa} · +${fmt(wpis.kcal_do_paska)} kcal`, opis: `Saldo ${fmt(po.pasek)} kcal · tydzień ${fmt(po.tydzienKcal)} / ${fmt(K.cel_tydzien_kcal)} · etap ${po.etapNr}: ${po.procentEtapu}%`, swieto: null };
 }
 
-// Po modyfikatorze pierwsza akcja odwraca tylko ten modyfikator. "Cofnij wpis" jest zawsze ostatni
+// Po przeniesieniu pierwsza akcja odwraca tylko je. "Cofnij wpis" jest zawsze ostatni
 // i cichy, żeby kciuk nie trafiał w niego po każdym zapisie.
 function akcjeWpisu(wpis, odwrocenie) {
   const akcje = odwrocenie ? [odwrocenie] : [];
-  const proc = `+${fmt(K.mnoznik_po_pracy * 100)}%`;
-  if (!wpis.po_pracy) akcje.push({ etykieta: `Po pracy ${proc}`, wykonaj: () => oznaczPoPracy(wpis.id, true) });
   if (!odwrocenie && poczatekDnia(new Date(wpis.ts)).getTime() === poczatekDnia(new Date()).getTime()) akcje.push({ etykieta: 'Wczoraj', wykonaj: () => przeniesNaWczoraj(wpis.id, -1) });
   akcje.push({ etykieta: 'Cofnij wpis', cicha: true, wykonaj: () => cofnij(wpis.id) });
   return akcje;
@@ -1058,37 +1077,16 @@ function zapiszRuch(typ) {
   pokazToast({ tytul: zmiana.tytul, opis: zmiana.opis, akcje: akcjeWpisu(wpis), swieto: !!zmiana.swieto });
 }
 
-// wlacz = true dolicza mnożnik, false go zdejmuje (odwrócenie samego "Po pracy", wpis zostaje).
-function oznaczPoPracy(id, wlacz) {
-  const w = magazyn.dane.wpisy.find(x => x.id === id);
-  if (!w || w.cofniety || !!w.po_pracy === wlacz) return;
-  const t = K.typy[w.typ];
-  const proc = `+${fmt(K.mnoznik_po_pracy * 100)}%`;
-  const { przed, po, wpis } = zmienWpis(id, Object.assign({ po_pracy: wlacz }, punktyWpisu(w.punkty_baza, w.bonus_logistyka, wlacz, t.sila, K)));
-  if (!wlacz) {
-    renderuj();
-    pokazToast({ tytul: `${NAZWA_TYPU(w.typ)} bez ${proc} · +${fmt(wpis.punkty)} pkt`, opis: 'Wpis zostaje, zdjęty tylko dodatek za porę.', akcje: akcjeWpisu(wpis) });
-    return;
-  }
-  const zmiana = opisZmiany(przed, po, wpis);
-  renderuj(true);
-  if (zmiana.swieto) swietuj(zmiana.swieto);
-  pokazToast({
-    tytul: zmiana.swieto ? zmiana.tytul : `${NAZWA_TYPU(w.typ)} po pracy · +${fmt(wpis.punkty)} pkt`, opis: zmiana.opis, swieto: !!zmiana.swieto,
-    akcje: akcjeWpisu(wpis, { etykieta: `Bez ${proc}`, wykonaj: () => oznaczPoPracy(id, false) })
-  });
-}
-
 // dni = -1 przenosi na wczoraj, +1 odwraca to przeniesienie.
 function przeniesNaWczoraj(id, dni) {
   const w = magazyn.dane.wpisy.find(x => x.id === id);
   if (!w || w.cofniety) return;
   const { przed, po, wpis } = zmienWpis(id, { ts: dodajDni(new Date(w.ts), dni).toISOString() });
   renderuj();
-  // W poniedziałek wczoraj to poprzedni tydzień: pula spada i trzeba powiedzieć dlaczego.
-  const opis = po.tydzienPkt !== przed.tydzienPkt
-    ? `${dni < 0 ? 'Wczoraj to poprzedni tydzień' : 'Wraca do tego tygodnia'}: ten tydzień ${fmt(po.tydzienPkt)} / ${fmt(K.pula_tydzien)} pkt.`
-    : 'Punkty i kcal bez zmian, zmienia się tylko dzień.';
+  // W poniedziałek wczoraj to poprzedni tydzień: wynik tygodnia spada i trzeba powiedzieć dlaczego.
+  const opis = po.tydzienKcal !== przed.tydzienKcal
+    ? `${dni < 0 ? 'Wczoraj to poprzedni tydzień' : 'Wraca do tego tygodnia'}: ten tydzień ${fmt(po.tydzienKcal)} / ${fmt(K.cel_tydzien_kcal)} kcal.`
+    : 'Kcal bez zmian, zmienia się tylko dzień.';
   pokazToast({
     tytul: dni < 0 ? `${NAZWA_TYPU(w.typ)} przeniesiony na wczoraj` : `${NAZWA_TYPU(w.typ)} z powrotem na dziś`, opis: bezSierot(opis),
     akcje: akcjeWpisu(wpis, dni < 0 ? { etykieta: 'Jednak dziś', wykonaj: () => przeniesNaWczoraj(id, 1) } : null)
@@ -1116,7 +1114,6 @@ function przywroc(id) {
 
 function otworzZestaw() {
   const z = zestawDomowy();
-  const t = K.typy.dom;
   const d = document.getElementById('zestaw');
   document.getElementById('zestaw-tresc').innerHTML = `
     <h2 id="zestaw-naglowek">Dzisiejszy zestaw: 3 rundy</h2>
@@ -1126,7 +1123,7 @@ function otworzZestaw() {
       <li>deska <strong>${z.deska} s</strong></li>
     </ul>
     <p class="drobny">Przerwa między rundami ok. 1 min. Liczby to ok. 60% wyniku z ostatniego testu.</p>
-    <button type="button" class="przycisk" data-zapisz-zestaw>Zrobione, zapisz (+${fmt(t.punkty + t.bonus)} pkt)</button>
+    <button type="button" class="przycisk" data-zapisz-zestaw>Zrobione, zapisz (+${fmt(policzWpis('dom', {}, K).kcal_do_paska)} kcal)</button>
     <button type="button" class="przycisk przycisk-drugi" data-zamknij-zestaw>Zamknij</button>`;
   if (typeof d.showModal === 'function') d.showModal(); else d.setAttribute('open', '');
 }
