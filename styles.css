@@ -222,6 +222,11 @@ label.pole .ostatnio { color: var(--tekst); font-weight: 600; }
 .formularz-posilku { margin-top: 10px; }
 .pola-posilek { grid-template-columns: 1fr 88px; }
 .formularz-posilku .przycisk { margin-top: 10px; }
+.pole-dzien { display: flex; align-items: center; gap: 10px; margin: 4px 0 8px; font-size: 13px; color: var(--tekst-2); }
+.pole-dzien select {
+  flex: 1; min-height: 44px; font: inherit; font-size: 16px; color: var(--tekst);
+  background: var(--tlo); border: 1px solid var(--obrys); border-radius: 10px; padding: 8px 10px;
+}
 .szybkie { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .szybki {
   display: flex; flex-direction: column; justify-content: center; gap: 2px;

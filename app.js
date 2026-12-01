@@ -692,7 +692,8 @@ function sumyDni() {
   }
   return m;
 }
-function sumaDzis() { return sumyDni().get(poczatekDnia(new Date()).getTime()) || 0; }
+// "Wczoraj razem: 1800 kcal" dla dnia, w którym stoi posiłek.
+function razemDnia(p) { const t = poczatekDnia(new Date(p.ts)).getTime(); return `${dzienKrotko(t)} razem: ${fmt(sumyDni().get(t) || 0)} kcal`; }
 
 // Średnia z dni z wpisami w oknie 7 dni kończącym się w dniu `koniec`.
 function sredniaOkna(sumy, koniec) {
@@ -836,6 +837,19 @@ function dziennikHtml() {
   return `<div id="dziennik">${html}</div>`;
 }
 
+// Dziś i 6 poprzednich dni: tyle obejmuje dziennik. Wartość = ile dni wstecz.
+function opcjeDnia() {
+  const dzis = poczatekDnia(new Date());
+  const wybrany = String(stan.szkicPosilku.dzien || '0');
+  return [0, 1, 2, 3, 4, 5, 6].map(n => `<option value="${n}"${String(n) === wybrany ? ' selected' : ''}>${nazwaDnia(dodajDni(dzis, -n).getTime())}</option>`).join('');
+}
+
+// "Dziś", "Wczoraj" albo sam dzień tygodnia wielką literą, do komunikatu po zapisie.
+function dzienKrotko(t) {
+  const n = nazwaDnia(t);
+  return n.includes(',') ? n[0].toUpperCase() + n.slice(1, n.indexOf(',')) : n;
+}
+
 function ekranJedzenie() {
   // type="text" przy kcal z tego samego powodu co w teście: polska klawiatura iPhone'a.
   return `<div class="status" id="status"></div>
@@ -846,6 +860,7 @@ function ekranJedzenie() {
       <label class="pole"><span>Posiłek</span><input type="text" name="opis" autocomplete="off" enterkeyhint="done" maxlength="200" placeholder="np. schabowy, frytki" value="${esc(stan.szkicPosilku.opis || '')}" aria-describedby="blad-opis podpowiedz-posilku"><span class="pole-blad" id="blad-opis"></span></label>
       <label class="pole"><span>kcal</span><input type="text" inputmode="numeric" name="kcal" autocomplete="off" value="${esc(stan.szkicPosilku.kcal || '')}" aria-describedby="blad-kcal podpowiedz-posilku"><span class="pole-blad" id="blad-kcal"></span></label>
     </div>
+    <label class="pole-dzien"><span>Dzień</span><select name="dzien">${opcjeDnia()}</select></label>
     <p class="drobny" id="podpowiedz-posilku">${bezSierot('Bez kcal policzy je model AI. Z gramami będzie dokładniej.')}</p>
     <button class="przycisk" type="submit">Zapisz posiłek</button>
   </form>
@@ -1188,7 +1203,7 @@ function dodajPosilek(posilek) {
   renderuj();
   const p = znajdzPosilek(posilek.id);
   pokazToast(maWartosc(p.kcal)
-    ? { tytul: `${skrot(p.opis)} · ${kcalPosilku(p)}`, opis: `Dziś razem: ${fmt(sumaDzis())} kcal`, akcje: akcjePosilku(p) }
+    ? { tytul: `${skrot(p.opis)} · ${kcalPosilku(p)}`, opis: razemDnia(p), akcje: akcjePosilku(p) }
     : { tytul: `${skrot(p.opis)} · liczę kcal`, opis: magazyn.status === 'offline' ? 'Policzę po połączeniu z arkuszem.' : 'Model AI szacuje, to kilka sekund.', akcje: akcjePosilku(p) });
 }
 
@@ -1211,8 +1226,11 @@ function zapiszPosilek(form) {
     form.elements[bledy[0][0]].focus();
     return;
   }
+  const dni = Math.min(6, Math.max(0, Number(form.elements.dzien.value) || 0));
+  const ts = dodajDni(new Date(), -dni);
+  if (dni) stan.rozwinieteDni.add(poczatekDnia(ts).getTime());
   stan.szkicPosilku = {};
-  dodajPosilek({ id: nowyId(), ts: new Date().toISOString(), opis: opis.slice(0, 200), kcal, zrodlo: kcal != null ? 'ja' : 'czeka', zalozenia: '', usuniety: false });
+  dodajPosilek({ id: nowyId(), ts: ts.toISOString(), opis: opis.slice(0, 200), kcal, zrodlo: kcal != null ? 'ja' : 'czeka', zalozenia: '', usuniety: false });
 }
 
 function powtorzPosilek(id) {
@@ -1261,7 +1279,7 @@ function zapiszPoprawke(form) {
   stan.edycjaPosilku = null;
   renderuj();
   const p = znajdzPosilek(id);
-  pokazToast({ tytul: `${skrot(p.opis)} · ${fmt(p.kcal)} kcal`, opis: `Poprawione. Dziś razem: ${fmt(sumaDzis())} kcal` });
+  pokazToast({ tytul: `${skrot(p.opis)} · ${fmt(p.kcal)} kcal`, opis: `Poprawione. ${razemDnia(p)}` });
 }
 
 function przeliczPosilek(id) {
@@ -1392,7 +1410,7 @@ document.addEventListener('toggle', e => {
   else stan.rozwinieteDni.delete(Number(d.dataset.dzien));
 }, true);
 document.addEventListener('input', e => {
-  const posilek = e.target.closest('#formularz-posilku input');
+  const posilek = e.target.closest('#formularz-posilku input, #formularz-posilku select');
   if (posilek) {
     stan.szkicPosilku[posilek.name] = posilek.value;
     if (posilek.hasAttribute('aria-invalid')) oznaczPole(posilek.form, posilek.name, '');
