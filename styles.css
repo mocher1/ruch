@@ -327,6 +327,13 @@ section.dzien + .dzien-zwiniety { margin-top: 14px; border-top: 1.5px solid var(
 .dzien-zwiniety[open] > summary::after { transform: rotate(45deg); }
 .dzien-zwiniety[open] > .karta { margin-bottom: 8px; }
 .link-dopisz { display: block; min-height: 44px; font-size: 15px; color: var(--okladka); }
+/* Wcześniej: bloki po 7 dni, w środku dni z wpisami odsunięte o wcięcie */
+.sekcja-wczesniej { margin-top: 30px; }
+.sekcja-wczesniej + .tydzien { border-top: 0; }
+.tydzien-pusty { border-top: 1px solid var(--linia); min-height: 48px; display: flex; align-items: center; }
+.tydzien-pusty .sekcja { margin: 0; padding: 0; border: 0; font-weight: 400; color: var(--tekst-2); }
+.tydzien > summary .drobny { display: inline; }
+.tydzien-dni { padding-left: 14px; margin-bottom: 8px; }
 
 /* Panel zestawu od dołu: kartka wysuwana z książeczki */
 .arkusz {

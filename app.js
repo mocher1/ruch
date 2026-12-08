@@ -300,6 +300,7 @@ const stan = {
   edycjaPosilku: null, // id posiłku z otwartą poprawką w dzienniku
   zdjeciePosilku: null, // { podglad, dane }: zmniejszone zdjęcie czekające na zapis posiłku, tylko w pamięci
   rozwinieteDni: new Set(), // poprzednie dni rozwinięte w dzienniku (początek dnia w ms); przeżywają odświeżenie
+  rozwinieteTygodnie: new Set(), // bloki 7 dni w "Wcześniej" rozwinięte w dzienniku (ostatni dzień bloku w ms)
   ostatniKlik: null, // { typ, czas }: chroni przed przypadkowym podwójnym dotknięciem tego samego kafelka
   przekazanieEtapu: false // jeden render po zamknięciu etapu: zamknięty segment zwija się, nowy przejmuje miejsce
 };
@@ -841,34 +842,62 @@ function wierszPosilku(p, razem) {
 
 // Dziennik z ostatnich 7 dni. Suma dnia stoi bez porównania z celem: cel dotyczy średniej.
 // Dziś rozwinięte; poprzednie dni to jedna linia z sumą, rozwijana dotknięciem (np. do poprawki).
+// Pod spodem "Wcześniej": starsze dni w blokach po 7, każdy blok z taką średnią, jaką liczy karta na górze.
 function dziennikHtml() {
   const dzis = poczatekDnia(new Date());
   const od = dodajDni(dzis, -6);
+  const posilki = aktywneJedzenie().sort((a, b) => new Date(b.ts) - new Date(a.ts));
   // Wszystkie dni okna, także bez wpisów: zapomniany cały dzień też musi dać się uzupełnić.
   const grupy = new Map([0, 1, 2, 3, 4, 5, 6].map(n => [dodajDni(dzis, -n).getTime(), []]));
-  aktywneJedzenie().filter(p => new Date(p.ts) >= od).sort((a, b) => new Date(b.ts) - new Date(a.ts)).forEach(p => {
+  const starsze = new Map();
+  posilki.forEach(p => {
     const d = poczatekDnia(new Date(p.ts)).getTime();
-    if (!grupy.has(d)) grupy.set(d, []);
-    grupy.get(d).push(p);
+    const cel = d >= od.getTime() ? grupy : starsze;
+    if (!cel.has(d)) cel.set(d, []);
+    cel.get(d).push(p);
   });
   const sumy = sumyDni();
   let html = '';
-  for (const [t, lista] of grupy) {
-    const suma = sumy.get(t) || 0;
-    const naglowek = `<h2 class="sekcja">${nazwaDnia(t)}${suma ? ` · ${fmt(suma)}&nbsp;kcal` : ''}</h2>`;
-    // Lista idzie od najnowszego, a suma narastająca liczy się od najstarszego posiłku dnia.
-    const razem = [];
-    let n = 0;
-    for (let i = lista.length - 1; i >= 0; i--) { if (maWartosc(lista[i].kcal)) n += Number(lista[i].kcal); razem[i] = maWartosc(lista[i].kcal) ? n : null; }
-    const glowka = lista.length ? '<div class="glowka" aria-hidden="true"><span>Godz.</span><span>Posiłek</span><span>kcal</span><span>razem</span></div>' : '';
-    const karta = `<div class="karta">${glowka}${lista.length ? lista.map((p, i) => wierszPosilku(p, razem[i])).join('') : `<p class="drobny">${t === dzis.getTime() ? 'Na razie pusto.' : 'Brak wpisów z tego dnia.'}</p>`}</div>`;
-    if (t === dzis.getTime()) { html += `<section class="dzien">${naglowek}${karta}</section>`; continue; }
-    const otwarty = stan.rozwinieteDni.has(t) || lista.some(p => p.id === stan.edycjaPosilku);
-    const dniWstecz = Math.round((dzis.getTime() - t) / 864e5);
-    const dopisz = `<button type="button" class="link link-dopisz" data-dopisz-dzien="${dniWstecz}">Dopisz posiłek do tego dnia</button>`;
-    html += `<details class="dzien dzien-zwiniety" data-dzien="${t}"${otwarty ? ' open' : ''}><summary>${naglowek}</summary>${karta.replace(/<\/div>$/, dopisz + '</div>')}</details>`;
+  for (const [t, lista] of grupy) html += dzienHtml(t, lista, sumy, t !== dzis.getTime());
+  return `<div id="dziennik">${html}${wczesniejHtml(starsze, sumy, od)}</div>`;
+}
+
+function dzienHtml(t, lista, sumy, zwiniety, dopisz = true) {
+  const dzis = poczatekDnia(new Date());
+  const suma = sumy.get(t) || 0;
+  const naglowek = `<h2 class="sekcja">${nazwaDnia(t)}${suma ? ` · ${fmt(suma)}&nbsp;kcal` : ''}</h2>`;
+  // Lista idzie od najnowszego, a suma narastająca liczy się od najstarszego posiłku dnia.
+  const razem = [];
+  let n = 0;
+  for (let i = lista.length - 1; i >= 0; i--) { if (maWartosc(lista[i].kcal)) n += Number(lista[i].kcal); razem[i] = maWartosc(lista[i].kcal) ? n : null; }
+  const glowka = lista.length ? '<div class="glowka" aria-hidden="true"><span>Godz.</span><span>Posiłek</span><span>kcal</span><span>razem</span></div>' : '';
+  const karta = `<div class="karta">${glowka}${lista.length ? lista.map((p, i) => wierszPosilku(p, razem[i])).join('') : `<p class="drobny">${t === dzis.getTime() ? 'Na razie pusto.' : 'Brak wpisów z tego dnia.'}</p>`}</div>`;
+  if (!zwiniety) return `<section class="dzien">${naglowek}${karta}</section>`;
+  const otwarty = stan.rozwinieteDni.has(t) || lista.some(p => p.id === stan.edycjaPosilku);
+  // Dopisać da się tylko do dni z listy "Dzień" w formularzu, czyli do ostatnich 7.
+  const przycisk = dopisz ? `<button type="button" class="link link-dopisz" data-dopisz-dzien="${Math.round((dzis.getTime() - t) / 864e5)}">Dopisz posiłek do tego dnia</button>` : '';
+  return `<details class="dzien dzien-zwiniety" data-dzien="${t}"${otwarty ? ' open' : ''}><summary>${naglowek}</summary>${przycisk ? karta.replace(/<\/div>$/, przycisk + '</div>') : karta}</details>`;
+}
+
+// Bloki po 7 dni wstecz od dnia przed oknem dziennika, aż do najstarszego posiłku. Średnia jak na karcie
+// na górze: tylko z dni z wpisami. W środku same dni z wpisami.
+function wczesniejHtml(starsze, sumy, od) {
+  if (!starsze.size) return '';
+  const najstarszy = Math.min(...starsze.keys());
+  let html = '';
+  for (let koniec = dodajDni(od, -1); koniec.getTime() >= najstarszy; koniec = dodajDni(koniec, -7)) {
+    const poczatek = dodajDni(koniec, -6);
+    const dni = [...starsze.keys()].filter(t => t >= poczatek.getTime() && t <= koniec.getTime()).sort((a, b) => b - a);
+    const zakres = `${ddmm(poczatek)}-${ddmm(koniec)}`;
+    if (!dni.length) { html += `<div class="tydzien tydzien-pusty"><h2 class="sekcja">${zakres} · brak wpisów</h2></div>`; continue; }
+    const s = sredniaOkna(sumy, koniec);
+    const ile = s && s.dni < 7 ? ` <span class="drobny">z ${s.dni} ${odmiana(s.dni, ['dnia', 'dni', 'dni'])}</span>` : '';
+    const opis = s ? `śr. ${fmt(s.srednia)}&nbsp;kcal/dzień${ile}` : 'bez kcal';
+    const t = koniec.getTime();
+    const otwarty = stan.rozwinieteTygodnie.has(t) || dni.some(d => starsze.get(d).some(p => p.id === stan.edycjaPosilku));
+    html += `<details class="tydzien dzien-zwiniety" data-tydzien="${t}"${otwarty ? ' open' : ''}><summary><h2 class="sekcja">${zakres} · ${opis}</h2></summary><div class="tydzien-dni">${dni.map(d => dzienHtml(d, starsze.get(d), sumy, true, false)).join('')}</div></details>`;
   }
-  return `<div id="dziennik">${html}</div>`;
+  return `<h2 class="sekcja sekcja-wczesniej">Wcześniej</h2>${html}`;
 }
 
 // Dziś i 6 poprzednich dni: tyle obejmuje dziennik. Wartość = ile dni wstecz.
@@ -1469,7 +1498,9 @@ document.addEventListener('change', e => {
 // toggle nie wędruje w górę drzewa, stąd nasłuch w fazie przechwytywania.
 document.addEventListener('toggle', e => {
   const d = e.target;
-  if (!d.matches || !d.matches('details[data-dzien]')) return;
+  if (!d.matches) return;
+  if (d.matches('details[data-tydzien]')) { stan.rozwinieteTygodnie[d.open ? 'add' : 'delete'](Number(d.dataset.tydzien)); return; }
+  if (!d.matches('details[data-dzien]')) return;
   if (d.open) stan.rozwinieteDni.add(Number(d.dataset.dzien));
   else stan.rozwinieteDni.delete(Number(d.dataset.dzien));
 }, true);
