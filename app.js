@@ -925,7 +925,12 @@ const widok = document.getElementById('widok');
 
 function renderuj(animuj = false) {
   const ekrany = { start: ekranStart, jedzenie: ekranJedzenie, drzewko: ekranDrzewko, test: ekranTest, historia: ekranHistoria };
+  // Pole zdjęcia przechodzi przez przerysowanie to samo. Gdy aparat albo biblioteka są otwarte, a w tle
+  // dojdą dane z arkusza, nowe pole nie dostałoby wybranego zdjęcia i trzeba by wybierać drugi raz.
+  const poleZdjecia = widok.querySelector('input[name="zdjecie"]');
   widok.innerHTML = ekrany[stan.ekran]();
+  const nowePole = widok.querySelector('input[name="zdjecie"]');
+  if (poleZdjecia && nowePole) nowePole.replaceWith(poleZdjecia);
   document.querySelectorAll('.zakladki button').forEach(b => {
     const aktywna = b.dataset.ekran === stan.ekran;
     b.classList.toggle('aktywna', aktywna);
@@ -1455,7 +1460,11 @@ document.addEventListener('click', e => {
   }
 });
 document.addEventListener('change', e => {
-  if (e.target.matches('#formularz-posilku input[name="zdjecie"]')) wczytajZdjecie(e.target.files[0]);
+  if (e.target.matches('#formularz-posilku input[name="zdjecie"]')) {
+    const plik = e.target.files[0];
+    e.target.value = ''; // pole bywa to samo przy kolejnej próbie, a to samo zdjęcie wybrane drugi raz musi znów zadziałać
+    wczytajZdjecie(plik);
+  }
 });
 // toggle nie wędruje w górę drzewa, stąd nasłuch w fazie przechwytywania.
 document.addEventListener('toggle', e => {
