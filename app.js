@@ -168,7 +168,8 @@ function daneDemo() {
    add {wpis} · undo {id} · restore {id} · update {id, zmiany}
    test {test} · delete_test {id} · restore_test {id}
    food_add {posilek} · food_update {id, zmiany} · food_delete {id} · food_restore {id}
-   Posiłek bez kcal (albo zmiany.kcal = null) szacuje model po stronie skryptu; odpowiedź niesie wynik.  */
+   Posiłek bez kcal (albo zmiany.kcal = null) szacuje model po stronie skryptu; odpowiedź niesie wynik.
+   wskazowki {dni} idzie od razu, poza kolejką: tylko czyta arkusz i zwraca wskazówki modelu.  */
 
 // Dane zapisane przed dodaniem jedzenia nie mają tej listy.
 const uzupelnij = d => { if (d && !Array.isArray(d.jedzenie)) d.jedzenie = []; return d; };
@@ -261,6 +262,25 @@ class Magazyn {
     this.zapiszKolejke();
     this.wyslij();
   }
+  // Wskazówki z 7 albo 30 dni. Bez kolejki: bez sieci nie ma czego pokazać, więc błąd idzie do komunikatu.
+  async wskazowki(dni) {
+    if (this.demo) {
+      await new Promise(r => setTimeout(r, 600));
+      return { dni, posilkow: this.dane.jedzenie.filter(p => !p.usuniety).length, srednia: null, ts: new Date().toISOString(), demo: true,
+        dobre: ['Tryb demo: przykładowe wskazówki, bez modelu AI.', 'Śniadania zapisane codziennie, więc dzień ma mocny start.'],
+        mniej: ['Kebab na mieście dwa razy w tygodniu: jeden zamieniony na kanapki z domu to około 600 kcal mniej.'],
+        na_tydzien: 'Kolacja przed 20:00 przez trzy dni w tygodniu.' };
+    }
+    let j;
+    try {
+      const r = await fetch(this.api, { method: 'POST', body: JSON.stringify({ action: 'wskazowki', dni, key: this.klucz }) });
+      j = await r.json();
+    } catch (e) {
+      throw new Error('Brak połączenia z arkuszem. Spróbuj, gdy będzie sieć.');
+    }
+    if (!j.ok) throw new Error(j.blad || 'Błąd serwera');
+    return j.wskazowki;
+  }
   async wyslij() {
     if (this.demo || this.wysylanie || !this.kolejka.length) { odswiezStatus(); return; }
     this.wysylanie = true;
@@ -300,6 +320,8 @@ const stan = {
   edycjaPosilku: null, // id posiłku z otwartą poprawką w dzienniku
   zdjeciePosilku: null, // { podglad, dane }: zmniejszone zdjęcie czekające na zapis posiłku, tylko w pamięci
   rozwinieteDni: new Set(), // poprzednie dni rozwinięte w dzienniku (początek dnia w ms); przeżywają odświeżenie
+  wskazowkiOtwarte: false, // sekcja "Wskazówki AI" rozwinięta
+  wskazowkiLiczy: null, // 7 albo 30, gdy model właśnie czyta posiłki
   rozwinieteTygodnie: new Set(), // bloki 7 dni w "Wcześniej" rozwinięte w dzienniku (ostatni dzień bloku w ms)
   ostatniKlik: null, // { typ, czas }: chroni przed przypadkowym podwójnym dotknięciem tego samego kafelka
   przekazanieEtapu: false // jeden render po zamknięciu etapu: zamknięty segment zwija się, nowy przejmuje miejsce
@@ -806,6 +828,43 @@ function ostatnieHtml() {
     </button>`).join('')}</div>` : ''}</div>`;
 }
 
+/* ---------- Wskazówki AI z dziennika, na żądanie ----------
+   Ostatnia odpowiedź leży w pamięci telefonu do następnej prośby. Model widzi opisy, godziny i kcal, nie zdjęcia. */
+
+function wskazowkiHtml() {
+  const w = czytajLS(magazyn.ns + 'wskazowki', null);
+  const liczy = stan.wskazowkiLiczy;
+  const lista = (tytul, punkty) => punkty && punkty.length ? `<h3 class="wsk-tytul">${tytul}</h3><ul class="wsk-lista">${punkty.map(x => `<li>${bezSierot(esc(x))}</li>`).join('')}</ul>` : '';
+  const tresc = w
+    ? `${lista('Co było dobre', w.dobre)}${lista('Czego mniej', w.mniej)}${w.na_tydzien ? `<h3 class="wsk-tytul">Na najbliższy tydzień</h3><p class="wsk-tekst">${bezSierot(esc(w.na_tydzien))}</p>` : ''}
+      <p class="drobny">${bezSierot(`Z ${w.posilkow} ${odmiana(w.posilkow, ['posiłku', 'posiłków', 'posiłków'])}${w.srednia ? `, średnia ${fmt(w.srednia)} kcal z pełnych dni` : ''}. Model widział opisy i kcal, nie zdjęcia.`)}</p>`
+    : `<p class="drobny">${bezSierot('Model przeczyta posiłki z wybranego okresu i powie, co było dobre, czego jeść mniej i co zmienić w najbliższym tygodniu. Widzi opisy, godziny i kcal, nie zdjęcia.')}</p>`;
+  const przyciski = [7, 30].map(d => `<button type="button" class="przycisk-maly" data-wskazowki="${d}"${liczy ? ' disabled' : ''}>${liczy === d ? 'Model czyta…' : `Z ${d} dni`}</button>`).join('');
+  const naglowek = `Wskazówki AI${w ? ` · ${w.dni} dni, ${ddmm(new Date(w.ts))}` : ''}`;
+  return `<details class="dzien-zwiniety wskazowki" id="wskazowki"${stan.wskazowkiOtwarte || liczy ? ' open' : ''}><summary><h2 class="sekcja">${naglowek}</h2></summary>
+    <div class="karta">${tresc}<div class="wsk-przyciski" aria-live="polite">${przyciski}</div></div></details>`;
+}
+
+function odswiezWskazowki() {
+  const el = document.getElementById('wskazowki');
+  if (el && stan.ekran === 'jedzenie') el.outerHTML = wskazowkiHtml();
+}
+
+async function prosOWskazowki(dni) {
+  if (stan.wskazowkiLiczy) return;
+  stan.wskazowkiLiczy = dni;
+  stan.wskazowkiOtwarte = true;
+  odswiezWskazowki();
+  try {
+    zapiszLS(magazyn.ns + 'wskazowki', await magazyn.wskazowki(dni));
+  } catch (e) {
+    pokazToast({ tytul: 'Nie udało się pobrać wskazówek', opis: String(e.message || e) });
+  } finally {
+    stan.wskazowkiLiczy = null;
+    odswiezWskazowki();
+  }
+}
+
 function kcalPosilku(p) {
   if (p.zrodlo === 'czeka') return magazyn.status === 'offline' ? 'kcal po połączeniu' : 'liczę kcal…';
   if (!maWartosc(p.kcal)) return 'bez kcal';
@@ -932,6 +991,7 @@ function ekranJedzenie() {
     <button class="przycisk" type="submit">Zapisz posiłek</button>
   </form>
   ${ostatnieHtml()}
+  ${wskazowkiHtml()}
   ${dziennikHtml()}`;
 }
 
@@ -1473,6 +1533,8 @@ document.addEventListener('click', e => {
   if (prz) { przywroc(prz.dataset.przywroc); return; }
   const ut = e.target.closest('[data-usun-test]');
   if (ut) { usunTest(ut.dataset.usunTest); return; }
+  const wsk = e.target.closest('[data-wskazowki]');
+  if (wsk) { prosOWskazowki(Number(wsk.dataset.wskazowki)); return; }
   if (e.target.closest('[data-usun-zdjecie]')) { stan.zdjeciePosilku = null; renderuj(); return; }
   const dop = e.target.closest('[data-dopisz-dzien]');
   if (dop) { dopiszDoDnia(dop.dataset.dopiszDzien); return; }
@@ -1499,6 +1561,7 @@ document.addEventListener('change', e => {
 document.addEventListener('toggle', e => {
   const d = e.target;
   if (!d.matches) return;
+  if (d.id === 'wskazowki') { stan.wskazowkiOtwarte = d.open; return; }
   if (d.matches('details[data-tydzien]')) { stan.rozwinieteTygodnie[d.open ? 'add' : 'delete'](Number(d.dataset.tydzien)); return; }
   if (!d.matches('details[data-dzien]')) return;
   if (d.open) stan.rozwinieteDni.add(Number(d.dataset.dzien));
