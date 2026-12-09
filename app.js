@@ -9,6 +9,9 @@ const DOMYSLNE = {
   cel_kcal: 38500,
   kompensacja: 0.3,
   cel_kcal_dzien: 1820, // Mifflin-St Jeor dla 95 kg i 185 cm, siedząca praca, minus 500
+  // Cel składu dnia: białko na kg masy, tłuszcz jako % celu kcal, węglowodany reszta (zalecenia dla ćwiczących na redukcji).
+  bialko_g_na_kg: 1.6,
+  tluszcz_proc: 30,
   typy: {
     // sila: jaka część kcal wpisu idzie do indeksu Siła (reszta do Wytrzymałości).
     mikro:    { nazwa: 'Mikro-ruch', opis: '5-10 min', minuty: 8, met: 3.8, sila: 0.5 },
@@ -70,7 +73,7 @@ function zbudujKonfig(ustawienia, progi) {
   const k = JSON.parse(JSON.stringify(DOMYSLNE));
   const u = ustawienia || {};
   const liczba = v => maWartosc(v) ? Number(v) : null;
-  for (const pole of ['masa_kg', 'cel_tydzien_kcal', 'etap_kcal', 'cel_kcal', 'kompensacja', 'cel_kcal_dzien']) {
+  for (const pole of ['masa_kg', 'cel_tydzien_kcal', 'etap_kcal', 'cel_kcal', 'kompensacja', 'cel_kcal_dzien', 'bialko_g_na_kg', 'tluszcz_proc']) {
     if (liczba(u[pole]) != null) k[pole] = liczba(u[pole]);
   }
   for (const typ of KOLEJNOSC_TYPOW) {
@@ -143,6 +146,10 @@ function daneDemo() {
   const obiady = [['Schabowy z ziemniakami i surówką', 770, 'Schabowy panierowany 160 g, ziemniaki 200 g, surówka 150 g'], ['Makaron z kurczakiem', 680],
     ['Zupa pomidorowa z makaronem', 320], ['Kebab duży w bułce', 1150, 'Bułka 180 g, mięso 220 g, sosy 70 g, warzywa 130 g'], ['Sałatka z tuńczykiem', 410]];
   const kolacje = [['Kanapki z szynką i serem', 520], ['Pizza, 3 kawałki', 840, '3 kawałki pizzy 32 cm po ok. 110 g'], ['Sałatka z tuńczykiem', 410], ['Jajecznica z 3 jaj na maśle', 330]];
+  // Skład demo (białko, węglowodany, tłuszcz w g), dopasowany do kcal jak w arkuszu.
+  const skladDemo = { 'Owsianka z bananem': [15, 75, 10], 'Kanapki z szynką i serem': [28, 55, 21], 'Jogurt grecki z miodem': [15, 25, 10],
+    'Schabowy z ziemniakami i surówką': [40, 60, 37], 'Makaron z kurczakiem': [42, 85, 18], 'Zupa pomidorowa z makaronem': [10, 50, 9],
+    'Kebab duży w bułce': [55, 110, 54], 'Sałatka z tuńczykiem': [32, 15, 25], 'Pizza, 3 kawałki': [35, 100, 33], 'Jajecznica z 3 jaj na maśle': [19, 2, 27] };
   const jedzenie = [];
   for (let d = 20; d >= 0; d--) {
     [[sniadania, 8], [obiady, 14], [kolacje, 19]].forEach(([lista, godz], i) => {
@@ -150,7 +157,8 @@ function daneDemo() {
       const [opis, kcal, zalozenia] = lista[Math.floor(los() * lista.length)];
       const t = dodajDni(dzis, -d);
       t.setHours(godz, Math.floor(los() * 50));
-      jedzenie.push({ id: `demo-p${d}-${i}`, ts: t.toISOString(), opis, kcal, zrodlo: zalozenia ? 'ai' : 'ja', zalozenia: zalozenia || '', usuniety: false });
+      jedzenie.push(Object.assign({ id: `demo-p${d}-${i}`, ts: t.toISOString(), opis, kcal, zrodlo: zalozenia ? 'ai' : 'ja', zalozenia: zalozenia || '', usuniety: false },
+        dopasujSklad(skladDemo[opis], kcal)));
     });
   }
   return {
@@ -230,8 +238,11 @@ class Magazyn {
     const posilek = () => d.jedzenie.find(x => x.id === op.id);
     if (op.action === 'food_add' && !d.jedzenie.some(p => p.id === op.posilek.id)) d.jedzenie.push(Object.assign({}, op.posilek));
     if (op.action === 'food_update' && posilek()) {
+      const przed = Object.assign({}, posilek());
       Object.assign(posilek(), op.zmiany);
-      if (czekaNaSzacunek(op)) Object.assign(posilek(), { kcal: null, zrodlo: 'czeka', zalozenia: '' });
+      if (czekaNaSzacunek(op)) Object.assign(posilek(), { kcal: null, zrodlo: 'czeka', zalozenia: '' }, pustySklad());
+      // Ręczna poprawka kcal: skład proporcjonalnie, tak samo jak liczy arkusz.
+      else if ('kcal' in op.zmiany && maWartosc(przed.bialko_g)) Object.assign(posilek(), dopasujSklad(SKLAD_ZAPIS.map(k => przed[k]), op.zmiany.kcal));
     }
     if (op.action === 'food_delete' && posilek()) posilek().usuniety = true;
     if (op.action === 'food_restore' && posilek()) posilek().usuniety = false;
@@ -242,6 +253,7 @@ class Magazyn {
     if (!x) return;
     const czekal = x.zrodlo === 'czeka';
     Object.assign(x, { kcal: p.kcal, zrodlo: p.zrodlo, zalozenia: p.zalozenia });
+    SKLAD_ZAPIS.forEach(k => { if (k in p) x[k] = p[k]; });
     if (p.opis) x.opis = p.opis;
     this.zapisz();
     if (czekal) poSzacunku(x);
@@ -254,7 +266,11 @@ class Magazyn {
       if (czekaNaSzacunek(op)) {
         const id = op.action === 'food_add' ? op.posilek.id : op.id;
         const opis = op.bezOpisu ? 'Obiad ze zdjęcia (demo)' : '';
-        setTimeout(() => this.przyjmijPosilek({ id, kcal: 500, zrodlo: 'ai', zalozenia: 'Tryb demo: liczba przykładowa, bez modelu AI.', opis }), 600);
+        setTimeout(() => this.przyjmijPosilek(Object.assign({ id, kcal: 500, zrodlo: 'ai', zalozenia: 'Tryb demo: liczba przykładowa, bez modelu AI.', opis }, dopasujSklad([25, 55, 20], 500))), 600);
+      } else if (op.action === 'food_add' && !maWartosc(op.posilek.bialko_g)) {
+        // Kcal wpisane ręcznie: w demo skład z typowych proporcji (20% białka, 50% węglowodanów, 30% tłuszczu).
+        const x = this.dane.jedzenie.find(y => y.id === op.posilek.id);
+        if (x) { Object.assign(x, dopasujSklad([5, 12.5, 3.33], x.kcal)); this.zapisz(); }
       }
       return;
     }
@@ -728,6 +744,61 @@ function aktywneJedzenie() { return magazyn.dane.jedzenie.filter(p => !p.usuniet
 const skrot = s => s.length > 40 ? s.slice(0, 38).trimEnd() + '…' : s;
 const czasWpisu = ts => new Date(ts).toLocaleTimeString('pl-PL', { hour: '2-digit', minute: '2-digit' });
 
+/* ---------- Skład: białko, węglowodany, tłuszcz ----------
+   Gramy szacuje model razem z kcal; arkusz skaluje je tak, że 4 x B + 4 x W + 9 x T + 7 x alkohol = kcal posiłku.
+   Alkohol nie ma celu i nie wchodzi do "jest i cel", ale bez niego piwo zawyżałoby węglowodany. */
+
+const SKLAD = ['bialko_g', 'weglowodany_g', 'tluszcz_g']; // pokazywane z celem
+const SKLAD_ZAPIS = SKLAD.concat('alkohol_g'); // zapisywane w arkuszu
+const KCAL_NA_G = [4, 4, 9, 7];
+const NAZWY_SKLADU = { bialko_g: 'Białko', weglowodany_g: 'Węglowodany', tluszcz_g: 'Tłuszcz', alkohol_g: 'Alkohol' };
+const pustySklad = () => Object.fromEntries(SKLAD_ZAPIS.map(k => [k, null]));
+
+// Ten sam wzór co dopasujSklad_ w Kod.gs. gramy: [białko, węglowodany, tłuszcz, alkohol?].
+function dopasujSklad(gramy, kcal) {
+  const g = SKLAD_ZAPIS.map((_, i) => Math.max(0, Number((gramy || [])[i]) || 0));
+  const energia = g.reduce((e, x, i) => e + KCAL_NA_G[i] * x, 0);
+  if (!(energia > 0) || !(Number(kcal) > 0)) return {};
+  return Object.fromEntries(SKLAD_ZAPIS.map((k, i) => [k, Math.round(g[i] * Number(kcal) / energia)]));
+}
+
+// Ten sam wzór co celSkladu_ w Kod.gs: białko na kg masy, tłuszcz jako % celu kcal, węglowodany reszta, co 5 g.
+function celSkladu(k = K) {
+  const r5 = x => Math.max(0, Math.round(x / 5) * 5);
+  const b = r5(k.bialko_g_na_kg * k.masa_kg), t = r5(k.tluszcz_proc / 100 * k.cel_kcal_dzien / 9);
+  return { bialko_g: b, weglowodany_g: r5((k.cel_kcal_dzien - 4 * b - 9 * t) / 4), tluszcz_g: t };
+}
+
+// Suma składu listy posiłków (z alkoholem); null, gdy żaden nie ma składu.
+function skladListy(lista) {
+  const z = lista.filter(p => maWartosc(p.kcal) && maWartosc(p.bialko_g));
+  return z.length ? Object.fromEntries(SKLAD_ZAPIS.map(k => [k, sumaF(z, p => Number(p[k]) || 0)])) : null;
+}
+
+// Średni skład z tych samych dni co średnia kcal (7 pełnych dni do wczoraj), z dni, w których coś ma skład.
+function skladHtml() {
+  const cel = celSkladu();
+  const wczoraj = dodajDni(poczatekDnia(new Date()), -1);
+  const od = dodajDni(wczoraj, -6).getTime();
+  const posilki = aktywneJedzenie().filter(p => { const t = poczatekDnia(new Date(p.ts)).getTime(); return t >= od && t <= wczoraj.getTime() && maWartosc(p.kcal); });
+  const dni = new Map();
+  posilki.filter(p => maWartosc(p.bialko_g)).forEach(p => { const t = poczatekDnia(new Date(p.ts)).getTime(); dni.set(t, (dni.get(t) || []).concat(p)); });
+  const sr = dni.size ? Object.fromEntries(SKLAD.map(k => [k, Math.round(sumaF([...dni.values()], l => skladListy(l)[k]) / dni.size)])) : null;
+  const bez = posilki.filter(p => !maWartosc(p.bialko_g)).length;
+  const wiersze = SKLAD.map(k => {
+    const jest = sr ? sr[k] : null;
+    const skala = Math.max(jest || 0, cel[k]) * 1.15 || 1;
+    const pasek = jest != null ? `<div class="tor tor-sklad" aria-hidden="true"><span class="wypelnienie" style="width:${(100 * jest / skala).toFixed(1)}%"></span><i class="znacznik-celu" style="left:${(100 * cel[k] / skala).toFixed(1)}%"></i></div>` : '';
+    return `<div class="sklad-wiersz" role="group" aria-label="${NAZWY_SKLADU[k]}: ${jest != null ? jest + ' g' : 'brak danych'}, cel ${cel[k]} g">
+      <span class="sklad-nazwa">${NAZWY_SKLADU[k]}</span><span class="sklad-jest">${jest != null ? fmt(jest) + '&nbsp;g' : '-'}</span><span class="sklad-cel">${fmt(cel[k])}&nbsp;g</span>${pasek}</div>`;
+  }).join('');
+  const opis = sr
+    ? `Średnio z ${dni.size} ${odmiana(dni.size, ['dnia', 'dni', 'dni'])}, bez dzisiaj.${bez ? ` ${bez} ${odmiana(bez, ['posiłek', 'posiłki', 'posiłków'])} bez składu.` : ''} Gramy to szacunek modelu.`
+    : 'Skład pojawi się, gdy model policzy posiłki z pełnych dni.';
+  return `<section id="sklad"><h2 class="sekcja">Skład dnia · jest i cel</h2>
+    <div class="karta"><div class="sklad-glowka" aria-hidden="true"><span></span><span>jest</span><span>cel</span></div>${wiersze}<p class="drobny">${bezSierot(opis)}</p></div></section>`;
+}
+
 function sumyDni() {
   const m = new Map();
   for (const p of aktywneJedzenie()) {
@@ -930,7 +1001,9 @@ function dzienHtml(t, lista, sumy, zwiniety, dopisz = true) {
   let n = 0;
   for (let i = lista.length - 1; i >= 0; i--) { if (maWartosc(lista[i].kcal)) n += Number(lista[i].kcal); razem[i] = maWartosc(lista[i].kcal) ? n : null; }
   const glowka = lista.length ? '<div class="glowka" aria-hidden="true"><span>Godz.</span><span>Posiłek</span><span>kcal</span><span>razem</span></div>' : '';
-  const karta = `<div class="karta">${glowka}${lista.length ? lista.map((p, i) => wierszPosilku(p, razem[i])).join('') : `<p class="drobny">${t === dzis.getTime() ? 'Na razie pusto.' : 'Brak wpisów z tego dnia.'}</p>`}</div>`;
+  const sd = skladListy(lista);
+  const stopka = sd ? `<p class="drobny sklad-dnia">${SKLAD_ZAPIS.filter(k => k !== 'alkohol_g' || sd[k] > 0).map(k => `${NAZWY_SKLADU[k]} ${fmt(sd[k])}&nbsp;g`).join(' · ')}</p>` : '';
+  const karta = `<div class="karta">${glowka}${lista.length ? lista.map((p, i) => wierszPosilku(p, razem[i])).join('') : `<p class="drobny">${t === dzis.getTime() ? 'Na razie pusto.' : 'Brak wpisów z tego dnia.'}</p>`}${stopka}</div>`;
   if (!zwiniety) return `<section class="dzien">${naglowek}${karta}</section>`;
   const otwarty = stan.rozwinieteDni.has(t) || lista.some(p => p.id === stan.edycjaPosilku);
   // Dopisać da się tylko do dni z listy "Dzień" w formularzu, czyli do ostatnich 7.
@@ -991,6 +1064,7 @@ function ekranJedzenie() {
     <button class="przycisk" type="submit">Zapisz posiłek</button>
   </form>
   ${ostatnieHtml()}
+  ${skladHtml()}
   ${wskazowkiHtml()}
   ${dziennikHtml()}`;
 }
@@ -1004,6 +1078,7 @@ function odswiezJedzenie() {
   };
   wymien('karta-srednia', kartaSredniejHtml());
   wymien('ostatnie-posilki', ostatnieHtml());
+  wymien('sklad', skladHtml());
   const dz = document.getElementById('dziennik');
   if (dz && !dz.contains(document.activeElement)) wymien('dziennik', dziennikHtml());
 }
@@ -1384,7 +1459,9 @@ function powtorzPosilek(id) {
   const teraz = Date.now();
   if (stan.ostatniKlik && stan.ostatniKlik.typ === klucz && teraz - stan.ostatniKlik.czas < 800) return;
   stan.ostatniKlik = { typ: klucz, czas: teraz };
-  dodajPosilek({ id: nowyId(), ts: new Date().toISOString(), opis: z.opis, kcal: z.kcal, zrodlo: z.zrodlo === 'ai' ? 'ai' : 'ja', zalozenia: z.zrodlo === 'ai' ? z.zalozenia : '', usuniety: false });
+  // Skład idzie z oryginałem, więc arkusz nie pyta modelu drugi raz.
+  const sklad = maWartosc(z.bialko_g) ? Object.fromEntries(SKLAD_ZAPIS.map(k => [k, z[k] ?? 0])) : {};
+  dodajPosilek(Object.assign({ id: nowyId(), ts: new Date().toISOString(), opis: z.opis, kcal: z.kcal, zrodlo: z.zrodlo === 'ai' ? 'ai' : 'ja', zalozenia: z.zrodlo === 'ai' ? z.zalozenia : '', usuniety: false }, sklad));
 }
 
 // Wynik modelu: liczba z założeniami i od razu możliwość poprawki.
