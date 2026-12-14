@@ -323,9 +323,28 @@ class Magazyn {
 
 /* ---------- Stan aplikacji ---------- */
 
+// Link z kluczem zapisuje konto w telefonie. Druga osoba ma własny arkusz, więc jej link niesie też adres skryptu (api).
+// Adres tylko z script.google.com (na komputerze testowym z localhost) i tylko razem z kluczem: obcy link nie przekieruje
+// klucza z telefonu na cudzy serwer. Wynik: 'nowe' po zmianie konta, 'kolejka', gdy niewysłane wpisy wstrzymały zmianę.
+const ADRES_SKRYPTU = /^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/;
+function przyjmijLink(p) {
+  const klucz = p.get('key');
+  if (!klucz) return null;
+  const api = p.get('api') || '';
+  const testowy = location.hostname === 'localhost' && /^http:\/\/localhost:\d+\/[\w-]+$/.test(api);
+  if (api && !ADRES_SKRYPTU.test(api) && !testowy) return null;
+  if (api === czytajLS('ruch.api', '') && klucz === czytajLS('ruch.klucz', '')) return null;
+  // Inne konto: dane poprzedniego znikają z telefonu (zostają w jego arkuszu), a jego niewysłane wpisy nie mogą trafić do nowego arkusza.
+  if (czytajLS('ruch.kolejka', []).length) return 'kolejka';
+  ['ruch.dane', 'ruch.kolejka', 'ruch.wskazowki'].forEach(k => { try { localStorage.removeItem(k); } catch (e) { /* tryb prywatny */ } });
+  zapiszLS('ruch.api', api);
+  zapiszLS('ruch.klucz', klucz);
+  return 'nowe';
+}
+
 const parametry = new URLSearchParams(location.search);
-if (parametry.get('key')) zapiszLS('ruch.klucz', parametry.get('key'));
-const magazyn = new Magazyn((window.APP_CONFIG || {}).api, czytajLS('ruch.klucz', ''), parametry.get('demo') === '1');
+const zmianaKonta = przyjmijLink(parametry);
+const magazyn = new Magazyn(czytajLS('ruch.api', '') || (window.APP_CONFIG || {}).api, czytajLS('ruch.klucz', ''), parametry.get('demo') === '1');
 
 const stan = {
   ekran: 'start',
@@ -1672,6 +1691,7 @@ window.addEventListener('online', () => magazyn.wyslij());
 
 async function start() {
   if (magazyn.dane) { K = zbudujKonfig(magazyn.dane.ustawienia, magazyn.dane.progi); renderuj(); }
+  if (zmianaKonta === 'kolejka') pokazToast({ tytul: 'Link nie zmienił konta', opis: 'Ten telefon ma jeszcze niewysłane wpisy poprzedniego konta. Otwórz link ponownie, gdy się wyślą.' });
   await magazyn.wczytaj();
   K = zbudujKonfig(magazyn.dane.ustawienia, magazyn.dane.progi);
   renderuj();
