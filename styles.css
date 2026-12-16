@@ -300,11 +300,13 @@ label.pole .ostatnio { color: var(--tekst); font-weight: 600; }
 .wpis.cofniety .wpis-opis strong, .wpis.cofniety .wpis-kwota { text-decoration: line-through; opacity: .55; }
 .wpis.popraw { display: block; }
 .popraw-wiersz { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
-.pole-kcal input {
+.pole-kcal input, .pole-nazwa input {
   width: 96px; font: 400 18px var(--liczby); color: var(--tekst);
   background: var(--karta); border: 1px solid var(--obrys); border-radius: 4px; padding: 10px;
 }
-.pole-kcal input[aria-invalid="true"] { border: 2px solid var(--blad); padding: 9px; }
+.pole-nazwa { display: block; margin: 6px 0 4px; }
+.pole-nazwa input { width: 100%; font-family: var(--slowa); }
+.pole-kcal input[aria-invalid="true"], .pole-nazwa input[aria-invalid="true"] { border: 2px solid var(--blad); padding: 9px; }
 .popraw .pole-blad:empty { display: none; }
 .popraw .pole-blad { display: block; margin: 6px 0 0; }
 .przycisk-maly.glowny { background: var(--okladka); color: var(--na-okladce); border-color: var(--okladka); font-weight: 600; }
@@ -345,6 +347,11 @@ section.dzien + .dzien-zwiniety { margin-top: 14px; border-top: 1.5px solid var(
 .wskazowki .karta > .drobny { margin-top: 10px; }
 .wsk-przyciski { display: flex; gap: 8px; margin-top: 12px; }
 .wsk-przyciski .przycisk-maly:disabled { opacity: .55; cursor: default; }
+/* Waga: średnia tygodnia, pole w jednej linii z zapisem */
+#formularz-wagi .pole-blad { display: block; margin: 6px 0 0; }
+#formularz-wagi .pole-blad:empty { display: none; }
+#waga-ostatnia { margin-top: 10px; }
+#waga h2.sekcja + .karta { padding-top: 10px; }
 /* Skład dnia: trzy wiersze jest/cel, pod każdym tor z kreską celu */
 .sklad-glowka, .sklad-wiersz { display: grid; grid-template-columns: 1fr 64px 64px; align-items: baseline; column-gap: 8px; }
 .sklad-glowka { font-size: 12px; color: var(--tekst-2); padding-bottom: 2px; }

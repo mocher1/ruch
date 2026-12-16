@@ -8,7 +8,7 @@ const DOMYSLNE = {
   etap_kcal: 3850,
   cel_kcal: 38500,
   kompensacja: 0.3,
-  cel_kcal_dzien: 1820, // Mifflin-St Jeor dla 95 kg i 185 cm, siedząca praca, minus 500
+  cel_kcal_dzien: 2150, // Mifflin-St Jeor dla 95 kg i 185 cm x ok. 1,4 (siedząca praca, ok. 4 km chodzenia dziennie), minus ok. 550
   // Cel składu dnia: białko na kg masy, tłuszcz jako % celu kcal, węglowodany reszta (zalecenia dla ćwiczących na redukcji).
   bialko_g_na_kg: 1.6,
   tluszcz_proc: 30,
@@ -40,6 +40,7 @@ const POLA_TESTU = [
 ];
 const DNI_MIEDZY_TESTAMI = 30;
 const KCAL_NA_KG = 7700;
+const WAGA_ZAKRES = [40, 250];
 
 /* ---------- Pomocnicze ---------- */
 
@@ -161,13 +162,20 @@ function daneDemo() {
         dopasujSklad(skladDemo[opis], kcal)));
     });
   }
+  // Waga rano z trzech tygodni: dni temu, kg.
+  const waga = [[18, 95.2], [16, 94.6], [12, 94.9], [9, 94.1], [5, 94.3], [2, 93.7]].map(([d, kg]) => {
+    const t = dodajDni(dzis, -d);
+    t.setHours(7, 10);
+    return { id: 'demo-w' + d, ts: t.toISOString(), kg, usuniety: false };
+  });
   return {
     wpisy,
     testy: [{ id: 'demo-test', data: dataTestu.toISOString(), pompki: 7, przysiady: 20, deska_s: 35, pas_cm: 104,
       przysiad_sztanga_kg: null, wyciskanie_kg: null, martwy_ciag_kg: null, usuniety: false }],
     ustawienia: {},
     progi: [],
-    jedzenie
+    jedzenie,
+    waga
   };
 }
 
@@ -176,10 +184,12 @@ function daneDemo() {
    add {wpis} · undo {id} · restore {id} · update {id, zmiany}
    test {test} · delete_test {id} · restore_test {id}
    food_add {posilek} · food_update {id, zmiany} · food_delete {id} · food_restore {id}
+   weight_add {pomiar} · weight_delete {id} · weight_restore {id}
    Posiłek bez kcal (albo zmiany.kcal = null) szacuje model po stronie skryptu; odpowiedź niesie wynik.
    wskazowki {dni} idzie od razu, poza kolejką: tylko czyta arkusz i zwraca wskazówki modelu.  */
 
-// Dane zapisane przed dodaniem jedzenia nie mają tej listy.
+// Dane zapisane przed dodaniem jedzenia nie mają tej listy. Listy waga nie uzupełniamy: jej brak znaczy, że skrypt
+// tego konta jeszcze nie zna wagi, więc sekcja się nie pokazuje (nieznana operacja zatrzymałaby kolejkę).
 const uzupelnij = d => { if (d && !Array.isArray(d.jedzenie)) d.jedzenie = []; return d; };
 const czekaNaSzacunek = op => (op.action === 'food_add' && !maWartosc(op.posilek.kcal)) ||
   (op.action === 'food_update' && 'kcal' in op.zmiany && !maWartosc(op.zmiany.kcal));
@@ -212,7 +222,7 @@ class Magazyn {
       const r = await fetch(this.api + '?action=load&key=' + encodeURIComponent(this.klucz));
       const j = await r.json();
       if (!j.ok) throw new Error(j.blad || 'Błąd serwera');
-      this.dane = { wpisy: j.wpisy || [], testy: j.testy || [], ustawienia: j.ustawienia || {}, progi: j.progi || [], jedzenie: j.jedzenie || [] };
+      this.dane = { wpisy: j.wpisy || [], testy: j.testy || [], ustawienia: j.ustawienia || {}, progi: j.progi || [], jedzenie: j.jedzenie || [], waga: j.waga };
       for (const op of this.kolejka) this.zastosuj(op);
       this.zapisz();
       this.status = 'ok';
@@ -239,11 +249,15 @@ class Magazyn {
     if (op.action === 'food_add' && !d.jedzenie.some(p => p.id === op.posilek.id)) d.jedzenie.push(Object.assign({}, op.posilek));
     if (op.action === 'food_update' && posilek()) {
       const przed = Object.assign({}, posilek());
-      Object.assign(posilek(), op.zmiany);
+      Object.assign(posilek(), op.zmiany, 'opis' in op.zmiany ? { zalozenia: '' } : {});
       if (czekaNaSzacunek(op)) Object.assign(posilek(), { kcal: null, zrodlo: 'czeka', zalozenia: '' }, pustySklad());
       // Ręczna poprawka kcal: skład proporcjonalnie, tak samo jak liczy arkusz.
       else if ('kcal' in op.zmiany && maWartosc(przed.bialko_g)) Object.assign(posilek(), dopasujSklad(SKLAD_ZAPIS.map(k => przed[k]), op.zmiany.kcal));
     }
+    const pomiar = () => (d.waga || []).find(x => x.id === op.id);
+    if (op.action === 'weight_add' && d.waga && !d.waga.some(w => w.id === op.pomiar.id)) d.waga.push(op.pomiar);
+    if (op.action === 'weight_delete' && pomiar()) pomiar().usuniety = true;
+    if (op.action === 'weight_restore' && pomiar()) pomiar().usuniety = false;
     if (op.action === 'food_delete' && posilek()) posilek().usuniety = true;
     if (op.action === 'food_restore' && posilek()) posilek().usuniety = false;
   }
@@ -347,11 +361,12 @@ const zmianaKonta = przyjmijLink(parametry);
 const magazyn = new Magazyn(czytajLS('ruch.api', '') || (window.APP_CONFIG || {}).api, czytajLS('ruch.klucz', ''), parametry.get('demo') === '1');
 
 const stan = {
-  ekran: 'start',
+  ekran: 'jedzenie',
   spacerPlus: false,
   komunikatTestu: '',
   szkicTestu: {}, // wpisane, jeszcze niezapisane wartości testu
   szkicPosilku: {}, // to samo dla formularza posiłku
+  szkicWagi: '', // wpisana, jeszcze niezapisana waga
   edycjaPosilku: null, // id posiłku z otwartą poprawką w dzienniku
   zdjeciePosilku: null, // { podglad, dane }: zmniejszone zdjęcie czekające na zapis posiłku, tylko w pamięci
   rozwinieteDni: new Set(), // poprzednie dni rozwinięte w dzienniku (początek dnia w ms); przeżywają odświeżenie
@@ -642,25 +657,39 @@ function ekranDrzewko() {
   ${karty}`;
 }
 
-function wykresPasa() {
-  const t = aktywneTesty().filter(x => maWartosc(x.pas_cm));
-  if (!t.length) return '<p class="drobny">Obwód pasa pojawi się po pierwszym pomiarze.</p>';
-  if (t.length === 1) return `<p>Obwód pasa: <strong>${fmt(Number(t[0].pas_cm), 1)} cm</strong> <span class="drobny">(${ddmm(new Date(t[0].data))}, pierwszy pomiar)</span></p>`;
-  const W = 340, H = 120, L = 36, R = 8, T = 10, B = 20;
-  const v = t.map(x => Number(x.pas_cm));
-  const mn = Math.floor(Math.min(...v) - 2), mx = Math.ceil(Math.max(...v) + 2);
-  const x = i => L + (W - L - R) * i / (t.length - 1);
+// Linia kolejnych pomiarów ({ ts, v }) na osi czasu: obwód pasa i średnie tygodniowe wagi.
+// Skala obejmuje pomiary z zapasem, nie zero: zmiana o kilogram na osi od zera byłaby niewidoczna.
+function wykresPomiarow(pkt, zapas, opis) {
+  const W = 340, H = 120, L = 36, R = 18, T = 10, B = 20; // prawy margines mieści połowę daty pod ostatnim punktem
+  const v = pkt.map(p => p.v), t = pkt.map(p => new Date(p.ts).getTime());
+  const mn = Math.floor(Math.min(...v) - zapas), mx = Math.ceil(Math.max(...v) + zapas);
+  const x = i => L + (W - L - R) * (t[i] - t[0]) / (t[t.length - 1] - t[0] || 1);
   const y = c => T + (H - T - B) * (1 - (c - mn) / (mx - mn));
   const d = v.map((c, i) => (i ? 'L' : 'M') + x(i).toFixed(1) + ' ' + y(c).toFixed(1)).join(' ');
-  const kropki = v.map((c, i) => `<circle class="punkt-dzis" cx="${x(i).toFixed(1)}" cy="${y(c).toFixed(1)}" r="3"/><text x="${x(i).toFixed(1)}" y="${H - 4}" text-anchor="middle">${ddmm(new Date(t[i].data))}</text>`).join('');
-  const zmiana = v[v.length - 1] - v[0];
-  return `<p class="nad-wykresem">Obwód pasa: <strong>${fmt(v[v.length - 1], 1)} cm</strong> <span class="drobny">(${zmiana <= 0 ? '' : '+'}${fmt(zmiana, 1)} cm od pierwszego pomiaru)</span></p>
-  <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Obwód pasa w kolejnych pomiarach: ${v.map(c => fmt(c, 1)).join(', ')} cm">
+  // Data pod punktem tylko tam, gdzie nie wchodzi na sąsiednią; ostatnia zawsze.
+  let zajete = -Infinity;
+  const kropki = v.map((c, i) => {
+    const ostatnia = i === v.length - 1;
+    const data = ostatnia || (x(i) - zajete >= 44 && x(v.length - 1) - x(i) >= 44);
+    if (data) zajete = x(i);
+    return `<circle class="punkt-dzis" cx="${x(i).toFixed(1)}" cy="${y(c).toFixed(1)}" r="3"/>${data ? `<text x="${x(i).toFixed(1)}" y="${H - 4}" text-anchor="middle">${ddmm(new Date(t[i]))}</text>` : ''}`;
+  }).join('');
+  return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${opis}">
     <g aria-hidden="true">
       <text x="${L - 6}" y="${y(mx) + 4}" text-anchor="end">${mx}</text><text x="${L - 6}" y="${y(mn) + 4}" text-anchor="end">${mn}</text>
       <path class="linia-wykresu" d="${d}"/>${kropki}
     </g>
   </svg>`;
+}
+
+function wykresPasa() {
+  const t = aktywneTesty().filter(x => maWartosc(x.pas_cm));
+  if (!t.length) return '<p class="drobny">Obwód pasa pojawi się po pierwszym pomiarze.</p>';
+  if (t.length === 1) return `<p>Obwód pasa: <strong>${fmt(Number(t[0].pas_cm), 1)} cm</strong> <span class="drobny">(${ddmm(new Date(t[0].data))}, pierwszy pomiar)</span></p>`;
+  const v = t.map(x => Number(x.pas_cm));
+  const zmiana = v[v.length - 1] - v[0];
+  return `<p class="nad-wykresem">Obwód pasa: <strong>${fmt(v[v.length - 1], 1)} cm</strong> <span class="drobny">(${zmiana <= 0 ? '' : '+'}${fmt(zmiana, 1)} cm od pierwszego pomiaru)</span></p>
+  ${wykresPomiarow(t.map((x, i) => ({ ts: x.data, v: v[i] })), 2, `Obwód pasa w kolejnych pomiarach: ${v.map(c => fmt(c, 1)).join(', ')} cm`)}`;
 }
 
 function listaTestow() {
@@ -717,7 +746,7 @@ function nazwaDnia(t) {
 
 function ekranHistoria() {
   const wpisy = magazyn.dane.wpisy.slice().sort((a, b) => new Date(b.ts) - new Date(a.ts)).slice(0, 120);
-  if (!wpisy.length) return `${okladka('Historia')}<p class="drobny">Na razie pusto. Pierwszy wpis zrobisz kafelkiem na ekranie Start.</p>`;
+  if (!wpisy.length) return `${okladka('Historia')}<p class="drobny">Na razie pusto. Pierwszy wpis zrobisz kafelkiem na ekranie Ruch.</p>`;
   // Saldo po każdym wpisie: suma kcal do paska od początku, jak w książeczce. Cofnięte nie zmieniają salda.
   const saldo = new Map(), etapy = new Map();
   let narastajaco = 0;
@@ -816,6 +845,52 @@ function skladHtml() {
     : 'Skład pojawi się, gdy model policzy posiłki z pełnych dni.';
   return `<section id="sklad"><h2 class="sekcja">Skład dnia · jest i cel</h2>
     <div class="karta"><div class="sklad-glowka" aria-hidden="true"><span></span><span>jest</span><span>cel</span></div>${wiersze}<p class="drobny">${bezSierot(opis)}</p></div></section>`;
+}
+
+/* ---------- Waga rano: średnie tygodniowe ----------
+   Pojedynczy pomiar skacze o 1-2 kg przez wodę i sól, więc liczbą i wykresem jest średnia tygodnia (od poniedziałku).
+   Waga nie zmienia masa_kg ani celów; służy do sprawdzenia celu kcal po kilku tygodniach. */
+
+function aktywnaWaga() { return (magazyn.dane.waga || []).filter(w => !w.usuniety && maWartosc(w.kg)).sort((a, b) => new Date(a.ts) - new Date(b.ts)); }
+const kgTxt = v => fmt(v, 1) + '\u00a0kg';
+const zPomiarow = n => `z ${n} ${odmiana(n, ['pomiaru', 'pomiarów', 'pomiarów'])}`;
+
+function tygodnieWagi() {
+  const m = new Map();
+  for (const w of aktywnaWaga()) {
+    const t = poczatekTygodnia(new Date(w.ts)).getTime();
+    m.set(t, (m.get(t) || []).concat(Number(w.kg)));
+  }
+  return [...m].map(([ts, kg]) => ({ ts, v: Math.round(10 * kg.reduce((s, x) => s + x, 0) / kg.length) / 10, ile: kg.length }));
+}
+
+function wagaHtml() {
+  if (!magazyn.dane.waga) return '';
+  const tyg = tygodnieWagi(), ost = tyg[tyg.length - 1];
+  let wynik = '';
+  if (ost) {
+    const ktory = ost.ts === poczatekTygodnia(new Date()).getTime() ? 'ten tydzień' : 'tydzień od ' + ddmm(new Date(ost.ts));
+    const r = Math.round(10 * (ost.v - tyg[0].v)) / 10;
+    const zmiana = tyg.length < 2 ? '' : r === 0 ? 'Tyle samo co w pierwszym tygodniu.' : `${fmt(Math.abs(r), 1)} kg ${r < 0 ? 'mniej' : 'więcej'} niż w pierwszym tygodniu.`;
+    wynik = `<p class="wiersz-liczby"><span class="liczba-duza" id="waga-srednia">${fmt(ost.v, 1)}</span> <span class="drobny">kg · ${ktory}, ${zPomiarow(ost.ile)}</span></p>
+      ${zmiana ? `<p class="drobny" id="waga-zmiana">${bezSierot(zmiana)}</p>
+      <div class="wykres wykres-cel">${wykresPomiarow(tyg, 1, `Średnia waga w tygodniach od poniedziałku: ${tyg.map(t => `${ddmm(new Date(t.ts))} ${fmt(t.v, 1)} kg`).join(', ')}`)}</div>` : ''}`;
+  }
+  const p = aktywnaWaga().pop();
+  const pomiar = p ? `<p class="drobny" id="waga-ostatnia">Ostatni pomiar: ${nazwaDnia(poczatekDnia(new Date(p.ts)).getTime()).toLowerCase()}, ${kgTxt(p.kg)} · <button type="button" class="link link-wiersz" data-usun-wage="${esc(p.id)}">Usuń</button></p>` : '';
+  return `<section id="waga"><h2 class="sekcja">Waga rano · średnia tygodnia</h2>
+    <div class="karta">${wynik}
+      <form id="formularz-wagi" novalidate>
+        <div class="popraw-wiersz">
+          <label class="pole-kcal"><span class="tylko-czytnik">Waga w kg</span><input type="text" inputmode="decimal" autocomplete="off" name="kg" value="${esc(stan.szkicWagi)}" aria-describedby="blad-kg podpowiedz-wagi"></label>
+          <span class="drobny">kg</span>
+          <button type="submit" class="przycisk-maly glowny">Zapisz wagę</button>
+        </div>
+        <span class="pole-blad" id="blad-kg"></span>
+      </form>
+      ${pomiar}
+      <p class="drobny" id="podpowiedz-wagi">${bezSierot('Na czczo, przed ubraniem. Wystarczą 2-3 pomiary w tygodniu.')}</p>
+    </div></section>`;
 }
 
 function sumyDni() {
@@ -927,7 +1002,7 @@ function wskazowkiHtml() {
   const lista = (tytul, punkty) => punkty && punkty.length ? `<h3 class="wsk-tytul">${tytul}</h3><ul class="wsk-lista">${punkty.map(x => `<li>${bezSierot(esc(x))}</li>`).join('')}</ul>` : '';
   const tresc = w
     ? `${lista('Co było dobre', w.dobre)}${lista('Czego mniej', w.mniej)}${w.na_tydzien ? `<h3 class="wsk-tytul">Na najbliższy tydzień</h3><p class="wsk-tekst">${bezSierot(esc(w.na_tydzien))}</p>` : ''}
-      <p class="drobny">${bezSierot(`Z ${w.posilkow} ${odmiana(w.posilkow, ['posiłku', 'posiłków', 'posiłków'])}${w.srednia ? `, średnia ${fmt(w.srednia)} kcal z pełnych dni` : ''}. Model widział opisy i kcal, nie zdjęcia.`)}</p>`
+      <p class="drobny">${bezSierot(`Z ${w.posilkow} ${odmiana(w.posilkow, ['posiłku', 'posiłków', 'posiłków'])}${w.srednia ? `, średnia ${fmt(w.srednia)} kcal z pełnych dni` : ''}${w.dni_pelnych ? `, wpisy są z ${w.dni_z_wpisami} z ${w.dni_pelnych} ${odmiana(w.dni_pelnych, ['pełnego dnia', 'pełnych dni', 'pełnych dni'])}` : ''}. Model widział opisy i kcal, nie zdjęcia.`)}</p>`
     : `<p class="drobny">${bezSierot('Model przeczyta posiłki z wybranego okresu i powie, co było dobre, czego jeść mniej i co zmienić w najbliższym tygodniu. Widzi opisy, godziny i kcal, nie zdjęcia.')}</p>`;
   const przyciski = [7, 30].map(d => `<button type="button" class="przycisk-maly" data-wskazowki="${d}"${liczy ? ' disabled' : ''}>${liczy === d ? 'Model czyta…' : `Z ${d} dni`}</button>`).join('');
   const naglowek = `Wskazówki AI${w ? ` · ${w.dni} dni, ${ddmm(new Date(w.ts))}` : ''}`;
@@ -961,10 +1036,15 @@ function kcalPosilku(p) {
   return (p.zrodlo === 'ai' ? 'ok. ' : '') + fmt(p.kcal) + ' kcal';
 }
 
+// Kcal tego posiłku są od modelu (albo model nie dał rady), a nie wpisane ręcznie.
+const liczyModel = p => p.zrodlo === 'ai' || p.zrodlo === 'blad';
+
 function wierszPosilku(p, razem) {
   if (stan.edycjaPosilku === p.id) {
     return `<form class="wpis popraw" data-popraw-posilek="${esc(p.id)}" novalidate>
-      <div class="wpis-opis"><strong>${bezSierot(esc(p.opis))}</strong><br><span class="drobny">${czasWpisu(p.ts)} · ${kcalPosilku(p)}</span></div>
+      <p class="drobny">${czasWpisu(p.ts)} · ${kcalPosilku(p)}</p>
+      <label class="pole-nazwa"><span class="tylko-czytnik">Nazwa posiłku</span><input type="text" name="opis" autocomplete="off" enterkeyhint="done" maxlength="200" value="${esc(p.opis)}" aria-describedby="blad-popraw${liczyModel(p) ? ' podpowiedz-popraw' : ''}"></label>
+      ${liczyModel(p) ? `<p class="drobny" id="podpowiedz-popraw">${bezSierot('Po zmianie nazwy model policzy kcal od nowa.')}</p>` : ''}
       <div class="popraw-wiersz">
         <label class="pole-kcal"><span class="tylko-czytnik">Kcal: ${esc(p.opis)}</span><input type="text" inputmode="numeric" autocomplete="off" name="kcal" value="${maWartosc(p.kcal) ? esc(p.kcal) : ''}" aria-describedby="blad-popraw"></label>
         <span class="drobny">kcal</span>
@@ -972,13 +1052,13 @@ function wierszPosilku(p, razem) {
       </div>
       <span class="pole-blad" id="blad-popraw"></span>
       <div class="popraw-wiersz">
-        ${p.zrodlo === 'ai' || p.zrodlo === 'blad' ? '<button type="button" class="przycisk-maly" data-przelicz>Policz ponownie</button>' : ''}
+        ${liczyModel(p) ? '<button type="button" class="przycisk-maly" data-przelicz>Policz ponownie</button>' : ''}
         <button type="button" class="przycisk-maly" data-usun-posilek>Usuń</button>
         <button type="button" class="przycisk-maly" data-anuluj-edycje>Anuluj</button>
       </div>
     </form>`;
   }
-  const dopisek = p.zalozenia && (p.zrodlo === 'ai' || p.zrodlo === 'blad') ? `<span class="drobny zalozenia">${bezSierot(esc(p.zalozenia))}</span>` : '';
+  const dopisek = p.zalozenia && liczyModel(p) ? `<span class="drobny zalozenia">${bezSierot(esc(p.zalozenia))}</span>` : '';
   // Kolumny jak w książeczce: kcal posiłku, potem "razem", czyli suma dnia narastająco do tego posiłku.
   const kwota = maWartosc(p.kcal) ? `${p.zrodlo === 'ai' ? '<small>ok.</small> ' : ''}${fmt(p.kcal)}` : `<small>${kcalPosilku(p)}</small>`;
   return `<div class="wpis wpis-posilek">
@@ -1083,6 +1163,7 @@ function ekranJedzenie() {
     <button class="przycisk" type="submit">Zapisz posiłek</button>
   </form>
   ${ostatnieHtml()}
+  ${wagaHtml()}
   ${skladHtml()}
   ${wskazowkiHtml()}
   ${dziennikHtml()}`;
@@ -1410,7 +1491,7 @@ function dodajPosilek(posilek, dodatki = {}) {
 }
 
 function zapiszPosilek(form) {
-  const opis = String(form.elements.opis.value).trim().replace(/\s+/g, ' ');
+  const opis = nazwaZPola(form);
   const surowe = String(form.elements.kcal.value).replace(',', '.').replace(/\s/g, '');
   oznaczPole(form, 'opis', '');
   oznaczPole(form, 'kcal', '');
@@ -1499,32 +1580,47 @@ function edytujPosilek(id) {
   stan.ekran = 'jedzenie';
   stan.edycjaPosilku = id;
   renderuj();
-  const pole = document.querySelector('[data-popraw-posilek] input');
+  const pole = document.querySelector('[data-popraw-posilek] [name="kcal"]');
   if (pole) { pole.focus(); pole.select(); pole.closest('form').scrollIntoView({ block: 'center' }); }
 }
 
+// Zmieniona nazwa bez zmiany kcal z modelu: model liczy ten sam wpis od nowa. Kcal wpisane ręcznie mają pierwszeństwo,
+// a wyczyszczone przy nowej nazwie też oddają liczenie modelowi.
 function zapiszPoprawke(form) {
   const id = form.dataset.poprawPosilek;
+  const przed = znajdzPosilek(id);
+  const opis = nazwaZPola(form);
+  const nowaNazwa = opis !== jednaSpacja(przed.opis);
   const surowe = String(form.elements.kcal.value).replace(',', '.').replace(/\s/g, '');
   const v = Number(surowe);
-  const blad = surowe === '' ? 'Wpisz kcal.' : isNaN(v) ? 'To nie jest liczba.' : (v < 1 || v > 6000) ? 'Od 1 do 6000.' : '';
+  const bladKcal = surowe === '' ? (nowaNazwa ? '' : 'Wpisz kcal.') : isNaN(v) ? 'To nie jest liczba.' : (v < 1 || v > 6000) ? 'Od 1 do 6000.' : '';
+  const blad = opis ? bladKcal : 'Wpisz nazwę posiłku.';
   if (blad) {
+    const pole = form.elements[opis ? 'kcal' : 'opis'];
     document.getElementById('blad-popraw').textContent = blad;
-    form.elements.kcal.setAttribute('aria-invalid', 'true');
-    form.elements.kcal.focus();
+    form.querySelectorAll('[aria-invalid]').forEach(x => x.removeAttribute('aria-invalid'));
+    pole.setAttribute('aria-invalid', 'true');
+    pole.focus();
     return;
   }
-  magazyn.wykonaj({ action: 'food_update', id, zmiany: { kcal: Math.round(v), zrodlo: 'ja' } });
+  const kcal = Math.round(v);
+  const teSameKcal = surowe !== '' && maWartosc(przed.kcal) && kcal === Number(przed.kcal);
+  if (nowaNazwa && (surowe === '' || (teSameKcal && liczyModel(przed)))) { przeliczPosilek(id, opis); return; }
+  const zmiany = nowaNazwa && teSameKcal ? {} : { kcal, zrodlo: 'ja' };
+  if (nowaNazwa) zmiany.opis = opis;
+  magazyn.wykonaj({ action: 'food_update', id, zmiany });
   stan.edycjaPosilku = null;
   renderuj();
   const p = znajdzPosilek(id);
   pokazToast({ tytul: `${skrot(p.opis)} · ${fmt(p.kcal)} kcal`, opis: `Poprawione. ${razemDnia(p)}` });
 }
+const jednaSpacja = s => String(s).trim().replace(/\s+/g, ' ');
+const nazwaZPola = form => jednaSpacja(form.elements.opis.value);
 
-function przeliczPosilek(id) {
+function przeliczPosilek(id, opis) {
   const p = znajdzPosilek(id);
   if (!p || p.usuniety) return;
-  magazyn.wykonaj({ action: 'food_update', id, zmiany: { kcal: null } });
+  magazyn.wykonaj({ action: 'food_update', id, zmiany: Object.assign({ kcal: null }, opis && opis !== jednaSpacja(p.opis) ? { opis } : {}) });
   stan.edycjaPosilku = null;
   renderuj();
   pokazToast({ tytul: `${skrot(p.opis)} · liczę kcal`, opis: magazyn.status === 'offline' ? 'Policzę po połączeniu z arkuszem.' : 'Model AI szacuje, to kilka sekund.' });
@@ -1554,6 +1650,35 @@ function przeniesPosilek(id, dni) {
     opis: dni < 0 ? 'Wejdzie do średniej od razu, bo wczoraj to pełny dzień.' : '',
     akcje: dni < 0 ? [{ etykieta: 'Jednak dziś', wykonaj: () => przeniesPosilek(id, 1) }] : []
   });
+}
+
+/* ---------- Akcje na wadze ---------- */
+
+function zapiszWage(form) {
+  const surowe = String(form.elements.kg.value).replace(',', '.').replace(/\s/g, '');
+  const v = Number(surowe);
+  const [min, max] = WAGA_ZAKRES;
+  const blad = surowe === '' ? 'Wpisz wagę.' : isNaN(v) ? 'To nie jest liczba.' : (v < min || v > max) ? `Od ${min} do ${max} kg.` : '';
+  oznaczPole(form, 'kg', blad);
+  if (blad) { form.elements.kg.focus(); return; }
+  const pomiar = { id: nowyId(), ts: new Date().toISOString(), kg: Math.round(10 * v) / 10, usuniety: false };
+  stan.szkicWagi = '';
+  magazyn.wykonaj({ action: 'weight_add', pomiar });
+  renderuj();
+  const t = tygodnieWagi().pop();
+  pokazToast({ tytul: `Waga ${kgTxt(pomiar.kg)}`, opis: `Średnia tygodnia: ${kgTxt(t.v)} ${zPomiarow(t.ile)}`, akcje: [{ etykieta: 'Usuń wpis', cicha: true, wykonaj: () => usunWage(pomiar.id) }] });
+}
+
+function usunWage(id) {
+  const w = (magazyn.dane.waga || []).find(x => x.id === id);
+  if (!w || w.usuniety) return;
+  magazyn.wykonaj({ action: 'weight_delete', id });
+  renderuj();
+  pokazToast({ tytul: `Usunięto: waga ${kgTxt(w.kg)}`, akcje: [{ etykieta: 'Przywróć', glowna: true, wykonaj: () => {
+    magazyn.wykonaj({ action: 'weight_restore', id });
+    renderuj();
+    pokazToast({ tytul: `Przywrócono: waga ${kgTxt(w.kg)}` });
+  } }] });
 }
 
 /* ---------- Przechodzenie między ekranami: zakładki i przesunięcie palcem ---------- */
@@ -1636,12 +1761,14 @@ document.addEventListener('click', e => {
   if (dop) { dopiszDoDnia(dop.dataset.dopiszDzien); return; }
   const pow = e.target.closest('[data-powtorz]');
   if (pow) { powtorzPosilek(pow.dataset.powtorz); return; }
+  const uw = e.target.closest('[data-usun-wage]');
+  if (uw) { usunWage(uw.dataset.usunWage); return; }
   const zm = e.target.closest('[data-zmien-posilek]');
   if (zm) { edytujPosilek(zm.dataset.zmienPosilek); return; }
   const edycja = e.target.closest('[data-popraw-posilek]');
   if (edycja) {
     const id = edycja.dataset.poprawPosilek;
-    if (e.target.closest('[data-przelicz]')) przeliczPosilek(id);
+    if (e.target.closest('[data-przelicz]')) przeliczPosilek(id, nazwaZPola(edycja));
     else if (e.target.closest('[data-usun-posilek]')) usunPosilek(id);
     else if (e.target.closest('[data-anuluj-edycje]')) { stan.edycjaPosilku = null; renderuj(); }
   }
@@ -1670,6 +1797,11 @@ document.addEventListener('input', e => {
     if (posilek.hasAttribute('aria-invalid')) oznaczPole(posilek.form, posilek.name, '');
     return;
   }
+  if (e.target.matches('#formularz-wagi input')) {
+    stan.szkicWagi = e.target.value;
+    if (e.target.hasAttribute('aria-invalid')) oznaczPole(e.target.form, 'kg', '');
+    return;
+  }
   const pole = e.target.closest('#formularz-testu input');
   if (!pole) return;
   stan.szkicTestu[pole.name] = pole.value;
@@ -1678,6 +1810,7 @@ document.addEventListener('input', e => {
 document.addEventListener('submit', e => {
   if (e.target.id === 'formularz-testu') { e.preventDefault(); zapiszTest(e.target); }
   if (e.target.id === 'formularz-posilku') { e.preventDefault(); zapiszPosilek(e.target); }
+  if (e.target.id === 'formularz-wagi') { e.preventDefault(); zapiszWage(e.target); }
   if (e.target.matches('[data-popraw-posilek]')) { e.preventDefault(); zapiszPoprawke(e.target); }
 });
 document.addEventListener('visibilitychange', () => {
